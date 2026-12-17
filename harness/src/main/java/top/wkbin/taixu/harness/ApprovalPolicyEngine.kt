@@ -71,7 +71,8 @@ class ApprovalPolicyEngine(
         if (tool == HarnessTool.READ || tool == HarnessTool.MEMORY || tool == HarnessTool.PLAN ||
             tool == HarnessTool.SCRATCHPAD || tool == HarnessTool.HISTORY_SEARCH || tool == HarnessTool.HISTORY_READ ||
             tool == HarnessTool.LOAD_RULE || tool == HarnessTool.LOAD_SKILL || tool == HarnessTool.COMPRESS ||
-            tool == HarnessTool.ASK_USER || tool == HarnessTool.RENDER_SURFACE || tool == HarnessTool.SEARCH_WEB
+            tool == HarnessTool.ASK_USER || tool == HarnessTool.RENDER_SURFACE || tool == HarnessTool.SEARCH_WEB ||
+            tool == HarnessTool.FETCH_URL
         ) {
             return ApprovalDecision(false)
         }
@@ -138,7 +139,7 @@ class ApprovalPolicyEngine(
             HarnessTool.READ, HarnessTool.MEMORY, HarnessTool.PLAN, HarnessTool.SCRATCHPAD,
             HarnessTool.HISTORY_SEARCH, HarnessTool.HISTORY_READ, HarnessTool.SUBAGENT, HarnessTool.LOAD_RULE,
             HarnessTool.LOAD_SKILL, HarnessTool.COMPRESS, HarnessTool.RENDER_SURFACE, HarnessTool.SEARCH_WEB,
-            HarnessTool.ASK_USER -> ApprovalDecision(false)
+            HarnessTool.FETCH_URL, HarnessTool.ASK_USER -> ApprovalDecision(false)
         }
         return if (mode == ApprovalMode.REQUEST && !decision.required) ApprovalDecision(true, "normal", "当前权限模式要求先获得批准。", summary) else decision
     }
@@ -154,7 +155,7 @@ class ApprovalPolicyEngine(
     ): String? = when (tool) {
         HarnessTool.READ, HarnessTool.MEMORY, HarnessTool.PLAN, HarnessTool.SCRATCHPAD,
         HarnessTool.HISTORY_SEARCH, HarnessTool.HISTORY_READ, HarnessTool.LOAD_RULE,
-        HarnessTool.LOAD_SKILL, HarnessTool.COMPRESS, HarnessTool.ASK_USER, HarnessTool.SEARCH_WEB -> null
+        HarnessTool.LOAD_SKILL, HarnessTool.COMPRESS, HarnessTool.ASK_USER, HarnessTool.SEARCH_WEB, HarnessTool.FETCH_URL -> null
         HarnessTool.BASE -> if (ShellApprovalEvaluator.isReadOnlyCommand(args["command"]?.jsonPrimitive?.content.orEmpty())) {
             null
         } else {
@@ -238,6 +239,7 @@ class ApprovalPolicyEngine(
         HarnessTool.PROCESS -> "process ${processAction(args)} ${args["id"]?.jsonPrimitive?.content.orEmpty()}".trim()
         HarnessTool.DOWNLOAD -> "download ${args["destination"]?.jsonPrimitive?.content.orEmpty()}"
         HarnessTool.SEARCH_WEB -> "search_web ${args["query"]?.jsonPrimitive?.content.orEmpty()}"
+        HarnessTool.FETCH_URL -> "fetch_url ${(args["url"] ?: args["document_id"])?.jsonPrimitive?.content.orEmpty()}"
         HarnessTool.HOST -> "host ${args["action"]?.jsonPrimitive?.content.orEmpty()} ${args["command"]?.jsonPrimitive?.content.orEmpty().lineSequence().firstOrNull().orEmpty()}".trim()
         HarnessTool.MCP -> {
             if (rawToolName == "use_capability") {

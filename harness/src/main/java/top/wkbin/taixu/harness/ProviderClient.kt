@@ -848,7 +848,7 @@ class ProviderClient internal constructor(
             ),
             HostCapabilityDirectory.directHostTool(),
             RemoteContentTools.DOWNLOAD,
-            RemoteContentTools.SEARCH_WEB,
+            RemoteContentTools.SEARCH_WEB, RemoteContentTools.FETCH_URL,
             ApiToolDefinition(
                 function = ApiFunctionDefinition(
                     name = "memory",
