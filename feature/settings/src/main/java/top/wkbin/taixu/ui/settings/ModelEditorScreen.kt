@@ -104,7 +104,7 @@ fun ModelEditorScreen(
     }
 
     var showImportJsonDialog by rememberSaveable { mutableStateOf(false) }
-
+    val withLanPermission = rememberLanUrlPermission()
     Scaffold(
         containerColor = RuntimeTheme.colorScheme.surface,
         topBar = {
@@ -112,15 +112,8 @@ fun ModelEditorScreen(
                 title = if (existing == null) "新增模型档案" else "编辑模型档案",
                 onBack = onBack,
                 actions = {
-                    RuntimeIconButton(
-                        onClick = { showImportJsonDialog = true },
-                        contentDescription = "从 JSON 填入",
-                    ) {
-                        RuntimeIcon(
-                            name = RuntimeIconName.Code,
-                            modifier = Modifier.size(20.dp),
-                            tint = RuntimeTheme.colorScheme.onSurface,
-                        )
+                    RuntimeIconButton(onClick = { showImportJsonDialog = true }, contentDescription = "从 JSON 填入") {
+                        RuntimeIcon(RuntimeIconName.Code, Modifier.size(20.dp), RuntimeTheme.colorScheme.onSurface)
                     }
                 },
             )
@@ -137,8 +130,8 @@ fun ModelEditorScreen(
             discoveryError = discoveryError,
             testing = testing,
             testResult = testResult,
-            discover = { provider, url, key -> viewModel?.discoverModels(provider, url, key) },
-            test = { url, model, key, respApi, providerId -> viewModel?.testConnection(url, model, key, respApi, providerId) },
+            discover = { provider, url, key -> withLanPermission(url) { viewModel?.discoverModels(provider, url, key) } },
+            test = { url, model, key, respApi, providerId -> withLanPermission(url) { viewModel?.testConnection(url, model, key, respApi, providerId) } },
             save = { name, provider, modelsList, url, key, rpmLimit, temperature, maxTokens, topP, reasoningMode, reasoningEffort, toolCallMode, contextTokens, compactionKeepRecent, compactionReserve, customHeaders, pureChatMode, visionEnabled, imageGenerationEnabled, responseApiEnabled, promptCachingEnabled, promptCacheTtl1h ->
                 val saved = viewModel?.saveModels(
                     id = modelId,
