@@ -695,7 +695,7 @@ class ProviderClient internal constructor(
                     ZonedDateTime.parse(retryAfter?.trim().orEmpty(), DateTimeFormatter.RFC_1123_DATE_TIME)
                         .toEpochSecond() - System.currentTimeMillis() / 1000L
                 }.getOrNull()?.takeIf { it > 0 }?.coerceAtMost(300L)
-            return LlmRateLimitException(message, retrySeconds, quotaExhausted, allowImmediateKeyRotation = true)
+            return LlmRateLimitException(message, retrySeconds, quotaExhausted, allowImmediateKeyRotation = true, httpCode = code)
         }
 
         /** 5xx 上游临时故障（如 Cloudflare 524 origin timeout）：包装为可退避重试的 IOException。 */

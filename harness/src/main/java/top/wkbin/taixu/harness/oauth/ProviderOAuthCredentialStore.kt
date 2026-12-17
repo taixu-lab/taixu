@@ -28,26 +28,40 @@ class EncryptedProviderOAuthStore(
         get() = File(context.noBackupFilesDir, "provider-oauth/credentials.enc")
 
     override fun loadAll(): Map<String, ProviderOAuthCredential> = synchronized(lock) {
-        val target = file
-        if (!target.isFile) return@synchronized emptyMap()
-        val ciphertext = runCatching { target.readText() }.getOrNull().orEmpty()
-        if (ciphertext.isBlank()) return@synchronized emptyMap()
-        val plain = secretManager.decrypt(ciphertext) ?: return@synchronized emptyMap()
-        runCatching { json.decodeFromString<Map<String, ProviderOAuthCredential>>(plain) }
-            .getOrDefault(emptyMap())
+        loadAllInternal(strict = false)
     }
 
     override fun save(credential: ProviderOAuthCredential): Unit = synchronized(lock) {
-        val current = loadAll().toMutableMap()
+        val current = loadAllInternal(strict = true).toMutableMap()
         current[credential.providerId] = credential
         writeAtomic(current)
     }
 
     override fun delete(providerId: String): Unit = synchronized(lock) {
-        val current = loadAll().toMutableMap()
+        val current = loadAllInternal(strict = false).toMutableMap()
         if (current.remove(providerId) != null) {
             writeAtomic(current)
         }
+    }
+
+    private fun loadAllInternal(strict: Boolean): Map<String, ProviderOAuthCredential> {
+        val target = file
+        if (!target.isFile) return emptyMap()
+        val ciphertext = runCatching { target.readText() }.getOrElse { err ->
+            if (strict) throw IllegalStateException("无法读取已有 OAuth 凭据存储，已中止写入以防覆盖", err)
+            return emptyMap()
+        }
+        if (ciphertext.isBlank()) return emptyMap()
+        val plain = secretManager.decrypt(ciphertext)
+        if (plain == null) {
+            if (strict) throw IllegalStateException("无法解密已有 OAuth 凭据存储，已中止写入以防覆盖其他账号")
+            return emptyMap()
+        }
+        return runCatching { json.decodeFromString<Map<String, ProviderOAuthCredential>>(plain) }
+            .getOrElse { err ->
+                if (strict) throw IllegalStateException("OAuth 凭据存储解析失败，已中止写入以防覆盖其他账号", err)
+                emptyMap()
+            }
     }
 
     private fun writeAtomic(entries: Map<String, ProviderOAuthCredential>) {

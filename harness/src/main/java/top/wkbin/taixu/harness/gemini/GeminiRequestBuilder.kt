@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import top.wkbin.taixu.harness.ApiMessage
@@ -44,19 +45,13 @@ internal object GeminiRequestBuilder {
                 }
                 "user" -> {
                     val parts = buildUserParts(msg)
-                    contents += buildJsonObject {
-                        put("role", "user")
-                        put("parts", parts)
-                    }
+                    appendContent(contents, "user", parts)
                     idx++
                 }
                 "assistant" -> {
                     val parts = buildAssistantParts(msg, callIdToName, json)
                     if (parts.isNotEmpty()) {
-                        contents += buildJsonObject {
-                            put("role", "model")
-                            put("parts", parts)
-                        }
+                        appendContent(contents, "model", parts)
                     }
                     idx++
                 }
@@ -76,10 +71,7 @@ internal object GeminiRequestBuilder {
                         }
                         idx++
                     }
-                    contents += buildJsonObject {
-                        put("role", "user")
-                        put("parts", JsonArray(toolParts))
-                    }
+                    appendContent(contents, "user", JsonArray(toolParts))
                 }
                 else -> idx++
             }
@@ -170,6 +162,9 @@ internal object GeminiRequestBuilder {
     internal fun buildThinkingConfig(model: ModelConfig): JsonObject? {
         if (model.reasoningMode == ReasoningMode.AUTO) return null
         val lower = normalizeModelId(model.model).lowercase()
+        val isLegacyNonThinking = lower.contains("gemini-1.") ||
+            (lower.contains("gemini-2.0") && !lower.contains("thinking"))
+        if (isLegacyNonThinking) return null
         val usesThinkingLevel = lower.contains("gemini-3") || lower.contains("gemini-4") || lower.contains("gemma-4")
         return if (usesThinkingLevel) {
             val level = when (model.reasoningMode) {
@@ -187,10 +182,38 @@ internal object GeminiRequestBuilder {
                 put("includeThoughts", model.reasoningMode != ReasoningMode.DISABLED)
             }
         } else {
-            val budget = ReasoningAdapter.geminiBudget(model)
+            val rawBudget = ReasoningAdapter.geminiBudget(model)
+            val effectiveBudget = if ((lower.contains("2.5-pro") || lower.contains("2.5_pro")) &&
+                model.reasoningMode == ReasoningMode.DISABLED
+            ) {
+                maxOf(rawBudget, 128)
+            } else {
+                rawBudget
+            }
             buildJsonObject {
-                put("thinkingBudget", budget)
+                put("thinkingBudget", effectiveBudget)
                 put("includeThoughts", model.reasoningMode != ReasoningMode.DISABLED)
+            }
+        }
+    }
+
+    private fun appendContent(contents: MutableList<JsonObject>, role: String, parts: JsonArray) {
+        if (parts.isEmpty()) return
+        val prev = contents.lastOrNull()
+        val prevRole = (prev?.get("role") as? JsonPrimitive)?.contentOrNull
+        if (prev != null && prevRole == role) {
+            val merged = buildJsonArray {
+                (prev["parts"] as? JsonArray)?.forEach { add(it) }
+                parts.forEach { add(it) }
+            }
+            contents[contents.lastIndex] = buildJsonObject {
+                put("role", role)
+                put("parts", merged)
+            }
+        } else {
+            contents += buildJsonObject {
+                put("role", role)
+                put("parts", parts)
             }
         }
     }
@@ -254,11 +277,16 @@ internal object GeminiRequestBuilder {
                             put("args", argsObj)
                         },
                     )
-                    call.extra_content?.google?.thought_signature?.takeIf { it.isNotBlank() }?.let { sig ->
-                        put("thoughtSignature", sig)
-                    }
+                    call.extra_content?.google?.thought_signature
+                        ?.takeIf { it.isNotBlank() && isValidGeminiThoughtSignature(it) }
+                        ?.let { sig -> put("thoughtSignature", sig) }
                 },
             )
         }
+    }
+
+    private fun isValidGeminiThoughtSignature(signature: String): Boolean {
+        val trimmed = signature.trim()
+        return !trimmed.startsWith("rs_") && !trimmed.startsWith("enc_") && !trimmed.startsWith("gAAAA")
     }
 }

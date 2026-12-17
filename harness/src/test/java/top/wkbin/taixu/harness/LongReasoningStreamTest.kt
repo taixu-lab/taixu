@@ -43,7 +43,7 @@ class LongReasoningStreamTest(private val protocol: LlmApi) {
         LlmApi.OPENAI_COMPLETIONS -> "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"
         LlmApi.OPENAI_RESPONSES -> "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         LlmApi.ANTHROPIC_MESSAGES -> "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
-        LlmApi.GEMINI_GENERATE_CONTENT -> "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"answer\"}]}}]}\n\n"
+        LlmApi.GEMINI_GENERATE_CONTENT -> "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"answer\"}]},\"finishReason\":\"STOP\"}]}\n\n"
     }
 
     @Test fun `active reasoning may exceed the read timeout in total without being cut off`() = runBlocking {

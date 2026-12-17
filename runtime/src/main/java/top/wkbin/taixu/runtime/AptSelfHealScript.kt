@@ -17,7 +17,7 @@ internal object AptSelfHealScript {
         |self_heal() {
         |    rm -f /bin/*.dpkg-tmp /usr/bin/*.dpkg-tmp /usr/sbin/*.dpkg-tmp /sbin/*.dpkg-tmp 2>/dev/null || true
         |    if [ -n "${'$'}(dpkg --audit 2>/dev/null || true)" ] || ! dpkg --audit >/dev/null 2>&1; then
-        |        DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+        |        DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold || true
         |    fi
         |    if ! apt-get check >/dev/null 2>&1; then
         |        DEBIAN_FRONTEND=noninteractive apt-get ${'$'}APT_OPTS --fix-broken --no-remove install -y

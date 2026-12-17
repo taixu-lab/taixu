@@ -44,6 +44,15 @@ internal class ProviderTransport(
         .build()
     private val ordinaryApis = adapters(httpClient)
     private val streamApis = adapters(streamClient)
+    // 订阅 OAuth 推理请求延迟构建无重定向客户端（避免正常场景多余构造 LlmApiRegistry），防止 3xx 泄露凭据。
+    private val oauthHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
+    private val oauthStreamClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        streamClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
+    private val oauthOrdinaryApis by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { adapters(oauthHttpClient) }
+    private val oauthStreamApis by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { adapters(oauthStreamClient) }
 
     suspend fun chat(
         model: ModelConfig,
@@ -51,9 +60,12 @@ internal class ProviderTransport(
         sessionKey: String? = null,
     ): ChatResult {
         val transcript = sanitizeApiTranscript(messages)
+        val useOAuthClient = oauthManager?.isSubscriptionProvider(model) == true
+        val baseClient = if (useOAuthClient) oauthHttpClient else httpClient
+        val baseApis = if (useOAuthClient) oauthOrdinaryApis else ordinaryApis
         suspend fun sendOnce(): ChatResult = executeWithOAuthRetry(model, canRetryOn401 = { true }) { authorizedModel ->
-            budgeted(sessionKey, authorizedModel, httpClient) { capped, client ->
-                val apis = if (client === httpClient) ordinaryApis else adapters(client)
+            budgeted(sessionKey, authorizedModel, baseClient) { capped, client ->
+                val apis = if (client === baseClient) baseApis else adapters(client)
                 request(capped, sessionKey) { selected ->
                     val effective = withResponsesPromptCacheKey(selected, sessionKey)
                     apis.forModel(effective).chat(effective, transcript)
@@ -98,10 +110,13 @@ internal class ProviderTransport(
             onDelta(chunk)
         }
         val transcript = sanitizeApiTranscript(messages)
+        val useOAuthClient = oauthManager?.isSubscriptionProvider(model) == true
+        val baseClient = if (useOAuthClient) oauthStreamClient else streamClient
+        val baseRegistry = if (useOAuthClient) oauthStreamApis else streamApis
         suspend fun streamOnce(): ChatResult = executeWithOAuthRetry(model, canRetryOn401 = { !emittedAny.get() }) { authorizedModel ->
-            budgeted(sessionKey, authorizedModel, streamClient) { capped, managed ->
+            budgeted(sessionKey, authorizedModel, baseClient) { capped, managed ->
                 val client = if (onRequest == null) managed else managed.withRequestDiagnostics(onRequest)
-                val registry = if (client === streamClient) streamApis else adapters(client)
+                val registry = if (client === baseClient) baseRegistry else adapters(client)
                 request(capped, sessionKey) { selected ->
                     val effective = withResponsesPromptCacheKey(selected, sessionKey)
                     registry.forModel(effective).chatStream(effective, transcript, timedReasoning, trackedToolProgress, timedDelta)
@@ -158,14 +173,14 @@ internal class ProviderTransport(
             block(prepared)
         } catch (firstError: Exception) {
             currentCoroutineContext().ensureActive()
-            val isUnauthorized = firstError is LlmRateLimitException && firstError.message?.contains("401") == true
+            val isUnauthorized = firstError is LlmRateLimitException && firstError.httpCode == 401
             if (!isUnauthorized || !canRetryOn401()) throw firstError
             val refreshed = manager.prepareAuthorizedModel(model, forceRefresh = true)
             try {
                 block(refreshed)
             } catch (secondError: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (secondError is LlmRateLimitException && secondError.message?.contains("401") == true) {
+                if (secondError is LlmRateLimitException && secondError.httpCode == 401) {
                     throw IllegalStateException("订阅登录已失效，请重新登录服务商账户。", secondError)
                 }
                 throw secondError
@@ -174,7 +189,11 @@ internal class ProviderTransport(
     }
 
     private fun withResponsesPromptCacheKey(model: ModelConfig, sessionKey: String?): ModelConfig =
-        if (model.api == LlmApi.OPENAI_RESPONSES && model.promptCacheKey == null && !sessionKey.isNullOrBlank()) {
+        if (model.api == LlmApi.OPENAI_RESPONSES &&
+            model.promptCacheKey == null &&
+            !sessionKey.isNullOrBlank() &&
+            isOfficialResponsesPromptCacheHost(model.baseUrl)
+        ) {
             model.copy(promptCacheKey = responsesPromptCacheKey(sessionKey))
         } else {
             model
@@ -182,21 +201,20 @@ internal class ProviderTransport(
 
     companion object {
         private const val NETWORK_SWITCH_SETTLE_MS = 250L
+        private val OFFICIAL_RESPONSES_CACHE_HOSTS = setOf("api.openai.com", "chatgpt.com")
+
+        internal fun isOfficialResponsesPromptCacheHost(baseUrl: String): Boolean {
+            val host = runCatching { java.net.URI(baseUrl.trim()).host?.lowercase() }.getOrNull().orEmpty()
+            return host in OFFICIAL_RESPONSES_CACHE_HOSTS
+        }
     }
 }
 
 internal fun responsesPromptCacheKey(sessionKey: String?): String? {
     val trimmed = sessionKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val safeAscii = trimmed.all {
-        it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '_' || it == ':' || it == '-'
-    }
-    return if (safeAscii && trimmed.length <= 58) {
-        "taixu:$trimmed"
-    } else {
-        val digest = MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }
-        "taixu:${hex.take(56)}"
-    }
+    val digest = MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8))
+    val hex = digest.joinToString("") { "%02x".format(it) }
+    return "taixu:${hex.take(56)}"
 }
 
 /** 将携带 TaskBudgetGuard 网络拦截器的 OkHttpClient 透传给非 HTTP 外部插件 Provider。 */

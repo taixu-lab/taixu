@@ -34,46 +34,57 @@ internal class LoopbackOAuthCallbackServer(
     @OptIn(InternalCoroutinesApi::class)
     suspend fun awaitAuthorizationCode(expectedState: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): String =
         withContext(Dispatchers.IO) {
-            socket.soTimeout = timeoutMs.toInt()
+            val deadlineMs = System.currentTimeMillis() + timeoutMs
             val cancelHandle = coroutineContext[Job]?.invokeOnCompletion(onCancelling = true) { close() }
             try {
                 while (true) {
+                    val remaining = deadlineMs - System.currentTimeMillis()
+                    if (remaining <= 0L) throw java.net.SocketTimeoutException("OAuth 登录回调等待超时")
+                    socket.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                     socket.accept().use { client ->
-                        client.soTimeout = 5_000
-                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
-                        val requestLine = reader.readLine().orEmpty()
-                        while (true) {
-                            val header = reader.readLine() ?: break
-                            if (header.isEmpty()) break
+                        try {
+                            client.soTimeout = 5_000
+                            val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
+                            val requestLine = reader.readLine().orEmpty()
+                            if (requestLine.isBlank()) return@use
+                            while (true) {
+                                val header = reader.readLine() ?: break
+                                if (header.isEmpty()) break
+                            }
+                            val target = requestLine.split(' ').getOrNull(1).orEmpty()
+                            val uri = runCatching { URI("http://127.0.0.1$target") }.getOrNull()
+                            if (uri == null || uri.path != expectedPath) {
+                                writeHtmlResponse(client.getOutputStream(), 404, "Not Found")
+                                return@use
+                            }
+                            val params = runCatching { parseQuery(uri.rawQuery.orEmpty()) }.getOrElse {
+                                writeHtmlResponse(client.getOutputStream(), 400, "Malformed query string.")
+                                return@use
+                            }
+                            val actualState = params["state"].orEmpty()
+                            if (!OAuthPkce.matchesState(expectedState, actualState)) {
+                                writeHtmlResponse(client.getOutputStream(), 400, "Invalid state parameter.")
+                                return@use
+                            }
+                            val error = params["error"]
+                            if (!error.isNullOrBlank()) {
+                                writeHtmlResponse(client.getOutputStream(), 400, "Authorization rejected: $error")
+                                throw IllegalStateException("授权被拒绝：$error")
+                            }
+                            val code = params["code"]?.takeIf { it.isNotBlank() }
+                            if (code == null) {
+                                writeHtmlResponse(client.getOutputStream(), 400, "Missing authorization code.")
+                                throw IllegalStateException("OAuth 回调缺少 code 参数")
+                            }
+                            writeHtmlResponse(
+                                client.getOutputStream(),
+                                200,
+                                "登录成功！请返回「太墟」继续使用。",
+                            )
+                            return@withContext code
+                        } catch (_: java.io.IOException) {
+                            // 浏览器预连接/中断探测不应终止回调监听，继续等待真正重定向。
                         }
-                        val target = requestLine.split(' ').getOrNull(1).orEmpty()
-                        val uri = runCatching { URI("http://127.0.0.1$target") }.getOrNull()
-                        if (uri == null || uri.path != expectedPath) {
-                            writeHtmlResponse(client.getOutputStream(), 404, "Not Found")
-                            return@use
-                        }
-                        val params = parseQuery(uri.rawQuery.orEmpty())
-                        val actualState = params["state"].orEmpty()
-                        if (!OAuthPkce.matchesState(expectedState, actualState)) {
-                            writeHtmlResponse(client.getOutputStream(), 400, "Invalid state parameter.")
-                            return@use
-                        }
-                        val error = params["error"]
-                        if (!error.isNullOrBlank()) {
-                            writeHtmlResponse(client.getOutputStream(), 400, "Authorization rejected: $error")
-                            throw IllegalStateException("授权被拒绝：$error")
-                        }
-                        val code = params["code"]?.takeIf { it.isNotBlank() }
-                        if (code == null) {
-                            writeHtmlResponse(client.getOutputStream(), 400, "Missing authorization code.")
-                            throw IllegalStateException("OAuth 回调缺少 code 参数")
-                        }
-                        writeHtmlResponse(
-                            client.getOutputStream(),
-                            200,
-                            "登录成功！请返回「太墟」继续使用。",
-                        )
-                        return@withContext code
                     }
                 }
                 @Suppress("UNREACHABLE_CODE")

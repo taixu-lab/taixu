@@ -133,32 +133,34 @@ fun ModelEditorScreen(
             discover = { provider, url, key -> withLanPermission(url) { viewModel?.discoverModels(provider, url, key) } },
             test = { url, model, key, respApi, providerId -> withLanPermission(url) { viewModel?.testConnection(url, model, key, respApi, providerId) } },
             save = { name, provider, modelsList, url, key, rpmLimit, temperature, maxTokens, topP, reasoningMode, reasoningEffort, toolCallMode, contextTokens, compactionKeepRecent, compactionReserve, customHeaders, pureChatMode, visionEnabled, imageGenerationEnabled, responseApiEnabled, promptCachingEnabled, promptCacheTtl1h ->
-                val saved = viewModel?.saveModels(
-                    id = modelId,
-                    models = modelsList,
-                    name = name,
-                    provider = provider,
-                    baseUrl = url,
-                    apiKey = key,
-                    requestsPerMinutePerKey = rpmLimit,
-                    temperature = temperature,
-                    maxTokens = maxTokens,
-                    topP = topP,
-                    reasoningMode = reasoningMode,
-                    reasoningEffort = reasoningEffort,
-                    toolCallMode = toolCallMode,
-                    contextTokens = contextTokens,
-                    compactionKeepRecentTokens = compactionKeepRecent,
-                    compactionReserveTokens = compactionReserve,
-                    customHeaders = customHeaders,
-                    pureChatMode = pureChatMode,
-                    visionEnabled = visionEnabled,
-                    imageGenerationEnabled = imageGenerationEnabled,
-                    responseApiEnabled = responseApiEnabled,
-                    promptCachingEnabled = promptCachingEnabled,
-                    promptCacheTtl1h = promptCacheTtl1h,
-                )
-                if (saved == true) onSaved()
+                withLanPermission(url) {
+                    val saved = viewModel?.saveModels(
+                        id = modelId,
+                        models = modelsList,
+                        name = name,
+                        provider = provider,
+                        baseUrl = url,
+                        apiKey = key,
+                        requestsPerMinutePerKey = rpmLimit,
+                        temperature = temperature,
+                        maxTokens = maxTokens,
+                        topP = topP,
+                        reasoningMode = reasoningMode,
+                        reasoningEffort = reasoningEffort,
+                        toolCallMode = toolCallMode,
+                        contextTokens = contextTokens,
+                        compactionKeepRecentTokens = compactionKeepRecent,
+                        compactionReserveTokens = compactionReserve,
+                        customHeaders = customHeaders,
+                        pureChatMode = pureChatMode,
+                        visionEnabled = visionEnabled,
+                        imageGenerationEnabled = imageGenerationEnabled,
+                        responseApiEnabled = responseApiEnabled,
+                        promptCachingEnabled = promptCachingEnabled,
+                        promptCacheTtl1h = promptCacheTtl1h,
+                    )
+                    if (saved == true) onSaved()
+                }
             },
             onFillFromJson = { jsonStr ->
                 val result = viewModel?.parseProfilesFromJson(jsonStr)

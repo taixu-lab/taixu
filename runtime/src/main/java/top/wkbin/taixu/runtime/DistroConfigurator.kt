@@ -53,9 +53,8 @@ class DistroConfigurator(
      */
     suspend fun syncAssets(distroId: String) {
         assetSynchronizer.syncAssetsToDistro(distroId)
-        // 桥接 CLI 与能力封装同样属于"随 APK 升级"的资产：已有 rootfs 不会再走
-        // configureRootfs，不同步的话沙箱里会一直停在上一个版本的命令集。
         installHostBridgeScripts(distroId)
+        if (File(pathManager.rootfsDir(distroId), "etc/apt").isDirectory) configureAptSettings(distroId)
     }
 
     /**
@@ -367,7 +366,9 @@ class DistroConfigurator(
         HostBridgeCliScript.SHIMS.forEach { (name, body) ->
             File(binDir, name).apply { writeText(body); runCatching { Os.chmod(absolutePath, 0x1ED) } }
         }
-        File(binDir, "taixu-apt").apply { writeText(AptSelfHealScript.SCRIPT); runCatching { Os.chmod(absolutePath, 0x1ED) } }
+        if (File(pathManager.rootfsDir(distroId), "etc/apt").isDirectory) {
+            File(binDir, "taixu-apt").apply { writeText(AptSelfHealScript.SCRIPT); runCatching { Os.chmod(absolutePath, 0x1ED) } }
+        }
 
         // 迁移收尾：清理历史版本写入的共享密钥文件（旧脚本会因此失效，需重启会话刷新凭据）
         File(pathManager.taixuRootDir(distroId), ".bridge-key").takeIf { it.exists() }?.delete()

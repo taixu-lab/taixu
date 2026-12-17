@@ -6,10 +6,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import top.wkbin.taixu.runtime.gui.HostGuiController
 import top.wkbin.taixu.runtime.virtualdisplay.DisplayRoutingPolicy
 import top.wkbin.taixu.runtime.virtualdisplay.DisplayTargetMode
+import top.wkbin.taixu.runtime.virtualdisplay.VirtualDisplayGuard
+
+private const val DEFAULT_SELF_PACKAGE = "top.wkbin.taixu"
 
 /**
  * 主屏 GUI 路由与防抢屏守卫：
  * - 支持 `main_screen=true`（兼容旧契约）或 `display=main` 显式放行；
+ * - 显式 `display=virtual` 且虚拟屏已禁用时拒绝静默回退主屏，返回 `DISPLAY_UNAVAILABLE`；
  * - 支持 `display=auto` 按 [DisplayRoutingPolicy] 判断：仅当目标属于系统/桌面/太墟自身或
  *   目标应用已在主屏前台时留在主屏，其余跨应用操作继续拦截并引导分身虚拟屏。
  */
@@ -18,19 +22,22 @@ internal fun refuseMainScreenSteal(
     action: String,
     virtualScreenEnabled: Boolean = true,
     foregroundPackage: String? = null,
-    selfPackage: String? = null,
+    selfPackage: String? = DEFAULT_SELF_PACKAGE,
 ): Pair<Boolean, String>? {
+    val displayRaw = args["display"]?.jsonPrimitive?.contentOrNull?.trim()
+    val parsedMode = displayRaw?.takeIf { it.isNotEmpty() }?.let(DisplayTargetMode::parse)
+    if (parsedMode == DisplayTargetMode.VIRTUAL && !virtualScreenEnabled) {
+        return false to "[${VirtualDisplayGuard.ERROR_DISPLAY_UNAVAILABLE}] 虚拟屏已在设置中禁用，禁止静默回退主屏；请先开启虚拟屏，或显式传 display=\"main\"。"
+    }
     if (!virtualScreenEnabled) return null
     val legacyAllow = args["main_screen"]?.jsonPrimitive?.content
         ?.equals("true", ignoreCase = true) == true
     if (legacyAllow) return null
 
-    val displayRaw = args["display"]?.jsonPrimitive?.contentOrNull?.trim()
-    if (!displayRaw.isNullOrEmpty()) {
-        val mode = DisplayTargetMode.parse(displayRaw)
+    if (parsedMode != null) {
         val targetPkg = args["package"]?.jsonPrimitive?.contentOrNull?.trim()
         val decision = DisplayRoutingPolicy.decide(
-            mode = mode,
+            mode = parsedMode,
             virtualScreenEnabled = virtualScreenEnabled,
             targetPackage = targetPkg,
             foregroundPackage = foregroundPackage,
@@ -53,6 +60,7 @@ internal suspend fun checkMainScreenRoute(
     action: String,
     virtualScreenEnabled: Boolean,
     gui: HostGuiController?,
+    selfPackage: String = DEFAULT_SELF_PACKAGE,
 ): Pair<Boolean, String>? {
     val displayRaw = args["display"]?.jsonPrimitive?.contentOrNull?.trim()
     val foregroundPkg = if (virtualScreenEnabled && displayRaw.equals("auto", ignoreCase = true)) {
@@ -60,5 +68,5 @@ internal suspend fun checkMainScreenRoute(
     } else {
         null
     }
-    return refuseMainScreenSteal(args, action, virtualScreenEnabled, foregroundPackage = foregroundPkg)
+    return refuseMainScreenSteal(args, action, virtualScreenEnabled, foregroundPackage = foregroundPkg, selfPackage = selfPackage)
 }

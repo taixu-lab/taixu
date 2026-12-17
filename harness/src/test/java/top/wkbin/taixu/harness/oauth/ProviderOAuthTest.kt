@@ -253,4 +253,44 @@ class ProviderOAuthTest {
             assertEquals("acct_refreshed", retryReq.getHeader("ChatGPT-Account-Id"))
         }
     }
+
+    @Test
+    fun `does not trigger 401 refresh when HTTP 429 body merely contains 401 text and logout discards stale refresh`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"rate limit request_40100"}}"""))
+            val rewriteClient = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                chain.proceed(req.newBuilder().url(server.url(req.url.encodedPath)).build())
+            }.build()
+            val store = InMemoryProviderOAuthStore().apply {
+                save(
+                    ProviderOAuthCredential(
+                        providerId = SubscriptionOAuthProvider.XAI_GROK.providerId,
+                        accessToken = "tok_xai",
+                        refreshToken = "rt_xai",
+                        expiresAtMs = System.currentTimeMillis() + 3_600_000L,
+                    ),
+                )
+            }
+            val oauthClient = ProviderOAuthClient(
+                httpClient = rewriteClient,
+                json = json,
+                endpoints = ProviderOAuthEndpoints(xaiTokenEndpoint = server.url("/oauth/token").toString()),
+            )
+            val manager = ProviderOAuthManager(store, oauthClient)
+            val transport = ProviderTransport(rewriteClient, json, oauthManager = manager)
+            val model = ModelConfig(
+                name = "Grok",
+                provider = SubscriptionOAuthProvider.XAI_GROK.catalogName,
+                model = "grok-4.20",
+                baseUrl = SubscriptionOAuthProvider.XAI_GROK.defaultBaseUrl,
+                apiKey = null,
+                pureChatMode = true,
+            )
+            val err = runCatching { transport.chat(model, listOf(ApiMessage("user", "ping"))) }.exceptionOrNull()
+            assertTrue(err is top.wkbin.taixu.harness.LlmRateLimitException)
+            assertEquals(1, server.requestCount)
+        }
+    }
 }

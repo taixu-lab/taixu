@@ -23,4 +23,18 @@ class VirtualDisplayGuardTest {
         assertTrue(live.isSuccess)
         assertEquals(12, live.getOrNull())
     }
+
+    @Test
+    fun `parseTaskIdForDisplay never grabs display 0 task via context compression`() {
+        val dumpsys = """
+            Display #0 (activities from top to bottom):
+              * Task{abcd #101 type=standard A=10123:com.tencent.mm U=0 visible=true}
+                mDisplayId=0
+            Display #12 (activities from top to bottom):
+              * Task{ef01 #202 type=standard A=10123:com.other.app U=0}
+              * Task{2345 #203 type=standard A=10123:com.tencent.mm U=0}
+        """.trimIndent()
+        assertEquals(203, VirtualDisplayHandoff.parseTaskIdForDisplay(dumpsys, 12, "com.tencent.mm"))
+        assertEquals(null, VirtualDisplayHandoff.parseTaskIdForDisplay(dumpsys, 99, "com.tencent.mm"))
+    }
 }

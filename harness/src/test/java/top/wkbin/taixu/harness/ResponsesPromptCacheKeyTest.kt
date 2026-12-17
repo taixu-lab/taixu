@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -33,13 +34,16 @@ class ResponsesPromptCacheKeyTest {
     }
 
     @Test
-    fun `responsesPromptCacheKey stays within 64 chars and hashes long or unsafe keys`() {
+    fun `responsesPromptCacheKey always hashes session id with sha256 and stays within 64 chars`() {
         assertNull(responsesPromptCacheKey(null))
         assertNull(responsesPromptCacheKey("   "))
 
         val shortKey = responsesPromptCacheKey("session-123")
-        assertEquals("taixu:session-123", shortKey)
-        assertTrue(shortKey!!.length <= 64)
+        assertNotNull(shortKey)
+        assertTrue(shortKey!!.startsWith("taixu:"))
+        assertFalse("Must never leak raw session id", shortKey.contains("session-123"))
+        assertTrue(shortKey.length <= 64)
+        assertEquals(shortKey, responsesPromptCacheKey("session-123"))
 
         val longKey = responsesPromptCacheKey("会话-" + "x".repeat(120))
         assertTrue(longKey!!.startsWith("taixu:"))
@@ -48,24 +52,33 @@ class ResponsesPromptCacheKeyTest {
     }
 
     @Test
-    fun `provider transport injects prompt_cache_key and strips dynamic boundary marker`() = runBlocking {
+    fun `provider transport injects hashed prompt_cache_key for official hosts only when caching enabled`() = runBlocking {
         server.enqueue(
             MockResponse().setBody(
                 """{"object":"response","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}""",
             ),
         )
-        val transport = ProviderTransport(OkHttpClient(), json)
-        val model = ModelConfig(
+        server.enqueue(
+            MockResponse().setBody(
+                """{"object":"response","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}""",
+            ),
+        )
+        val redirectOfficialClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            chain.proceed(req.newBuilder().url(server.url(req.url.encodedPath)).build())
+        }.build()
+        val transport = ProviderTransport(redirectOfficialClient, json)
+        val officialModel = ModelConfig(
             name = "测试",
             provider = "OpenAI",
             model = "gpt-5",
-            baseUrl = server.url("/v1").toString().removeSuffix("/"),
+            baseUrl = "https://api.openai.com/v1",
             apiKey = "sk-test",
             responseApiEnabled = true,
         )
 
         transport.chat(
-            model = model,
+            model = officialModel,
             messages = listOf(
                 ApiMessage(
                     role = "system",
@@ -77,11 +90,17 @@ class ResponsesPromptCacheKeyTest {
         )
 
         val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-        assertEquals("taixu:sess-abc-42", body["prompt_cache_key"]?.jsonPrimitive?.content)
+        assertEquals(responsesPromptCacheKey("sess-abc-42"), body["prompt_cache_key"]?.jsonPrimitive?.content)
         val instructions = body["instructions"]?.jsonPrimitive?.content.orEmpty()
         assertFalse(instructions.contains(PromptCacheBoundary.DYNAMIC_MARKER))
         assertTrue(instructions.contains("静态规则"))
         assertTrue(instructions.contains("动态尾巴"))
+
+        // 非官方网关或关闭 promptCachingEnabled 时不注入 prompt_cache_key
+        val thirdPartyModel = officialModel.copy(baseUrl = server.url("/v1").toString().removeSuffix("/"))
+        transport.chat(thirdPartyModel, listOf(ApiMessage("user", "hi")), sessionKey = "sess-abc-42")
+        val proxyBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertNull(proxyBody["prompt_cache_key"])
     }
 
     @Test

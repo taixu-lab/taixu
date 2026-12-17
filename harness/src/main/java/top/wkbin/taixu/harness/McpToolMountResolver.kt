@@ -68,7 +68,7 @@ class McpToolMountResolver(
         } else {
             synchronized(sessionLock) {
                 val merged = mergeSessionMountedTools(sessionMounted[sessionId].orEmpty(), selected)
-                if (merged.isNotEmpty()) sessionMounted[sessionId] = merged
+                if (merged.isNotEmpty()) sessionMounted[sessionId] = merged else sessionMounted.remove(sessionId)
                 merged
             }
         }
@@ -82,18 +82,19 @@ class McpToolMountResolver(
 }
 
 /**
- * 会话内工具目录单调增量合并（防前缀缓存雪崩）：
- * 保留已发送给模型的工具前缀顺序，不因中途停用或缓存抖动移除条目；新工具追加到末尾。
- * 停用后的执行权限拦截由 ToolExecutor / McpManager 运行期复核负责。
+ * 会话内工具目录前缀保序合并：
+ * - 按最新白名单/启用状态过滤旧挂载集合，确保 Bot 权限撤销或服务禁用后不再暴露已撤销工具；
+ * - 对仍然有效的工具保持原有前缀顺序并更新为最新 Schema（维持前缀缓存稳定），新增工具追加至末尾。
  */
 internal fun mergeSessionMountedTools(
     previous: List<McpToolInfo>,
     candidate: List<McpToolInfo>,
 ): List<McpToolInfo> {
+    if (candidate.isEmpty()) return emptyList()
     if (previous.isEmpty()) return candidate
-    if (candidate.isEmpty()) return previous
-    val merged = previous.toMutableList()
-    val seen = previous.mapTo(HashSet()) { it.serverId to it.name }
+    val candidateByKey = candidate.associateBy { it.serverId to it.name }
+    val merged = previous.mapNotNull { candidateByKey[it.serverId to it.name] }.toMutableList()
+    val seen = merged.mapTo(HashSet()) { it.serverId to it.name }
     for (tool in candidate) {
         if (merged.size >= MAX_TOTAL_TOOLS) break
         if (seen.add(tool.serverId to tool.name)) {

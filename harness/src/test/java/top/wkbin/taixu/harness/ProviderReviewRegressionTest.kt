@@ -24,7 +24,7 @@ class ProviderReviewRegressionTest(private val protocol: LlmApi) {
         LlmApi.OPENAI_COMPLETIONS -> "data: {\"choices\":[{\"delta\":{\"content\":\"$text\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
         LlmApi.OPENAI_RESPONSES -> "data: {\"type\":\"response.output_text.delta\",\"delta\":\"$text\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         LlmApi.ANTHROPIC_MESSAGES -> "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$text\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
-        LlmApi.GEMINI_GENERATE_CONTENT -> "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"$text\"}]}}]}\n\n"
+        LlmApi.GEMINI_GENERATE_CONTENT -> "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"$text\"}]},\"finishReason\":\"STOP\"}]}\n\n"
     }
     private fun errorReply(kind: String, message: String): String = when (protocol) {
         LlmApi.OPENAI_COMPLETIONS -> "data: {\"error\":{\"code\":\"$kind\",\"message\":\"$message\"}}\n\n"

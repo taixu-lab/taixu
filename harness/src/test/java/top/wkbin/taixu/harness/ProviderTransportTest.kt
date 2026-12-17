@@ -88,7 +88,7 @@ class ProviderTransportTest(private val api: LlmApi) {
             LlmApi.GEMINI_GENERATE_CONTENT -> listOf(
                 """{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"analysis for this request"}]}}]}""",
                 """{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}]}""",
-                """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"write","args":{"path":"x"}}}]}}]}""",
+                """{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"write","args":{"path":"x"}}}]},"finishReason":"STOP"}]}""",
             )
         }
         return events.joinToString("\n\n", postfix = "\n\n") { "data: $it" }

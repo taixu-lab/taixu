@@ -133,6 +133,9 @@ internal fun buildResponsesRequest(model: ModelConfig, messages: List<ApiMessage
     val requestBody = buildJsonObject {
         put("model", model.model)
         put("stream", stream)
+        if (model.baseUrl.contains("chatgpt.com/backend-api/codex", ignoreCase = true)) {
+            put("store", false)
+        }
         put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
         model.promptCacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
             put("prompt_cache_key", it.take(64))
@@ -179,10 +182,12 @@ internal fun buildResponsesRequest(model: ModelConfig, messages: List<ApiMessage
         .url("${model.baseUrl.trimEnd('/')}/responses")
         .header("Content-Type", "application/json")
         .apply {
-            model.apiKey?.let { header("Authorization", "Bearer $it") }
             ProviderClient.parseCustomHeaders(model.customHeaders).forEach { (name, value) ->
-                header(name, value)
+                if (model.apiKey == null || !name.equals("authorization", ignoreCase = true)) {
+                    header(name, value)
+                }
             }
+            model.apiKey?.let { header("Authorization", "Bearer $it") }
         }
         .post(requestBody.toJsonRequestBody(ProviderClient.JSON_MEDIA_TYPE))
         .build()

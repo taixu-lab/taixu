@@ -30,11 +30,10 @@ object VirtualDisplayHandoff {
             false
         }
 
-        val movedPackage = if (migratedViaRootTask && pkg != null) {
-            pkg
-        } else {
-            coordinator.bringCurrentAppToMainDisplay(sessionId).getOrElse { err ->
-                if (pkg == null) return Result.failure(err)
+        val movedPackage = when {
+            migratedViaRootTask && pkg != null -> pkg
+            pkg != null && targetPackage?.trim()?.isNotEmpty() == true && tryLaunchPackageOnMainDisplay(privilegeManager, pkg) -> pkg
+            else -> coordinator.bringCurrentAppToMainDisplay(sessionId).getOrElse { err ->
                 return Result.failure(err)
             }
         }
@@ -62,24 +61,55 @@ object VirtualDisplayHandoff {
         val info = privilegeManager.getPrivilegeInfo()
         if (info.mode == ExecutionMode.PROOT || !info.modeActive) return false
         val safePkg = packageName.replace("'", "")
-        val taskProbe = privilegeManager.executeShellCommand(
-            "dumpsys activity activities | grep -E 'Task\\{|topActivity=.*$safePkg|mDisplayId=$displayId' | head -n 40",
-        )
+        val taskProbe = privilegeManager.executeShellCommand("dumpsys activity activities")
         if (!taskProbe.success || taskProbe.stdout.isBlank()) return false
         val taskId = parseTaskIdForDisplay(taskProbe.stdout, displayId, safePkg) ?: return false
         val move = privilegeManager.executeShellCommand("am display move-stack $taskId 0")
         return move.success
     }
 
+    private suspend fun tryLaunchPackageOnMainDisplay(
+        privilegeManager: PrivilegeManager?,
+        packageName: String,
+    ): Boolean {
+        val manager = privilegeManager ?: return false
+        val info = manager.getPrivilegeInfo()
+        if (info.mode == ExecutionMode.PROOT || !info.modeActive) return false
+        if (!PACKAGE_NAME_REGEX.matches(packageName)) return false
+        return manager.executeShellCommand("monkey -p $packageName -c android.intent.category.LAUNCHER 1").success
+    }
+
+    private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+$")
+
     internal fun parseTaskIdForDisplay(dumpsysOutput: String, displayId: Int, packageName: String): Int? {
+        val displayHeaderRegex = Regex("""^\s*Display #(\d+)\b""")
         val taskIdRegex = Regex("""Task\{[0-9a-fA-F]+\s+#(\d+)""")
         val lines = dumpsysOutput.lines()
-        for (i in lines.indices) {
-            val match = taskIdRegex.find(lines[i]) ?: continue
-            val window = lines.subList(i, minOf(lines.size, i + 8)).joinToString("\n")
-            if (window.contains(packageName) || window.contains("display#$displayId") || window.contains("mDisplayId=$displayId")) {
+        var currentDisplayId: Int? = null
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            displayHeaderRegex.find(line)?.let { header ->
+                currentDisplayId = header.groupValues[1].toIntOrNull()
+                i++
+                continue
+            }
+            val match = taskIdRegex.find(line)
+            if (match == null) {
+                i++
+                continue
+            }
+            val taskEnd = ((i + 1) until minOf(lines.size, i + 16)).firstOrNull { j ->
+                displayHeaderRegex.containsMatchIn(lines[j]) || taskIdRegex.containsMatchIn(lines[j])
+            } ?: minOf(lines.size, i + 16)
+            val taskBlock = lines.subList(i, taskEnd).joinToString("\n")
+            val belongsToTargetDisplay = currentDisplayId == displayId ||
+                (currentDisplayId == null && (taskBlock.contains("mDisplayId=$displayId") || taskBlock.contains("display#$displayId")))
+            val hasMainDisplayMarker = taskBlock.contains("mDisplayId=0") || taskBlock.contains("display#0")
+            if (belongsToTargetDisplay && !hasMainDisplayMarker && taskBlock.contains(packageName)) {
                 return match.groupValues[1].toIntOrNull()
             }
+            i = taskEnd
         }
         return null
     }

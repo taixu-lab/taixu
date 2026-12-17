@@ -10,22 +10,24 @@ class McpToolMountResolverMonotonicTest {
         McpToolInfo(serverId = serverId, serverName = "srv-$serverId", name = name, description = "")
 
     @Test
-    fun `session mounted tools remain monotonic and append new tools at tail`() {
+    fun `revoked tools are removed immediately while retained tools preserve prefix order`() {
         val initial = listOf(tool("s1", "alpha"), tool("s1", "beta"))
-        // 即使 beta 在后续轮次从可用候选中消失，前缀仍保留；新工具 gamma 追加在末尾
-        val nextCandidates = listOf(tool("s1", "alpha"), tool("s2", "gamma"))
+        // beta 被撤销或禁用后必须立即从有效挂载目录移除；alpha 保留前缀位并同步新描述，gamma 追加在末尾
+        val updatedAlpha = tool("s1", "alpha").copy(description = "updated")
+        val nextCandidates = listOf(updatedAlpha, tool("s2", "gamma"))
 
         val merged = mergeSessionMountedTools(initial, nextCandidates)
         assertEquals(
-            listOf("s1/alpha", "s1/beta", "s2/gamma"),
+            listOf("s1/alpha", "s2/gamma"),
             merged.map { "${it.serverId}/${it.name}" },
         )
+        assertEquals("updated", merged.first().description)
     }
 
     @Test
-    fun `empty candidate keeps previous mounted prefix intact`() {
+    fun `empty candidate clears mounted tools when access is revoked`() {
         val initial = listOf(tool("s1", "alpha"))
         val merged = mergeSessionMountedTools(initial, emptyList())
-        assertEquals(listOf("s1/alpha"), merged.map { "${it.serverId}/${it.name}" })
+        assertEquals(emptyList<McpToolInfo>(), merged)
     }
 }

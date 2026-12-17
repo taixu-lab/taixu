@@ -47,14 +47,15 @@ class DisplayRoutingPolicyTest {
 
     @Test
     fun `explicit modes and disabled virtual display override auto`() {
-        assertFalse(
-            DisplayRoutingPolicy.decide(
-                DisplayTargetMode.VIRTUAL,
-                virtualScreenEnabled = false,
-                targetPackage = "com.tencent.mm",
-                foregroundPackage = "top.wkbin.taixu",
-            ).useVirtualDisplay,
+        val blockedVirtual = DisplayRoutingPolicy.decide(
+            DisplayTargetMode.VIRTUAL,
+            virtualScreenEnabled = false,
+            targetPackage = "com.tencent.mm",
+            foregroundPackage = "top.wkbin.taixu",
         )
+        assertTrue(blockedVirtual.useVirtualDisplay)
+        assertTrue(blockedVirtual.blocked)
+        assertEquals(DisplayTargetMode.AUTO, DisplayTargetMode.parse("default"))
         assertEquals(
             false,
             DisplayRoutingPolicy.decide(

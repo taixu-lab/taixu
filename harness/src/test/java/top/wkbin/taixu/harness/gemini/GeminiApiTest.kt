@@ -1,5 +1,6 @@
 package top.wkbin.taixu.harness.gemini
 
+import java.io.EOFException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,6 +24,7 @@ import top.wkbin.taixu.harness.ApiMessage
 import top.wkbin.taixu.harness.ApiProtocol
 import top.wkbin.taixu.harness.ApiToolCall
 import top.wkbin.taixu.harness.GoogleExtraContent
+import top.wkbin.taixu.harness.LlmOutputLimitException
 import top.wkbin.taixu.harness.ModelConfig
 import top.wkbin.taixu.harness.ProtocolInference
 import top.wkbin.taixu.harness.ReasoningEffort
@@ -165,6 +167,59 @@ class GeminiApiTest {
             val fnResp = replayJson["contents"]!!.jsonArray[2].jsonObject["parts"]!!.jsonArray[0].jsonObject["functionResponse"]!!.jsonObject
             assertNotNull(fnResp)
             assertEquals("read", fnResp["name"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `merges adjacent same-role turns drops unsupported schema keys and enforces finishReason`() = runBlocking {
+        val raw = buildJsonObject {
+            put("\$ref", "#/defs/Foo")
+            put("type", "object")
+            put("exclusiveMinimum", 0)
+            put("const", "fixed")
+        }
+        val projected = GeminiToolSchemaProjector.project(raw)
+        assertFalse(projected.containsKey("\$ref"))
+        assertFalse(projected.containsKey("exclusiveMinimum"))
+        assertFalse(projected.containsKey("properties"))
+        assertEquals("fixed", projected["enum"]!!.jsonArray[0].jsonPrimitive.content)
+
+        val pro25Disabled = ModelConfig("G25Pro", "gemini_native", "gemini-2.5-pro", "https://generativelanguage.googleapis.com/v1beta", "k", reasoningMode = ReasoningMode.DISABLED)
+        assertEquals(128, GeminiRequestBuilder.buildThinkingConfig(pro25Disabled)!!["thinkingBudget"]!!.jsonPrimitive.content.toInt())
+        val flash20 = ModelConfig("G20", "gemini_native", "gemini-2.0-flash", "https://generativelanguage.googleapis.com/v1beta", "k", reasoningMode = ReasoningMode.ENABLED)
+        assertNull(GeminiRequestBuilder.buildThinkingConfig(flash20))
+
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setBody("""{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]},"finishReason":"MAX_TOKENS"}]}"""))
+            server.enqueue(MockResponse().setBody("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"half\"}]}}]}\n\n"))
+            server.enqueue(MockResponse().setBody("""{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}]}"""))
+
+            val api = GeminiApi(OkHttpClient(), json)
+            val model = ModelConfig("G", "gemini_native", "gemini-2.5-flash", server.url("/v1beta").toString(), "k", protocol = ApiProtocol.GEMINI)
+
+            val limitErr = runCatching { api.chat(model, listOf(ApiMessage("user", "hi"))) }.exceptionOrNull()
+            assertTrue(limitErr is LlmOutputLimitException)
+
+            val eofErr = runCatching { api.chatStream(model, listOf(ApiMessage("user", "hi"))) {} }.exceptionOrNull()
+            assertTrue(eofErr is EOFException)
+
+            api.chat(
+                model,
+                listOf(
+                    ApiMessage("user", "go"),
+                    ApiMessage("assistant", null, tool_calls = listOf(ApiToolCall(id = "c1", function = ApiFunctionCall("read", "{}"), extra_content = ToolCallExtraContent(GoogleExtraContent("rs_foreign"))))),
+                    ApiMessage("tool", "tool output", tool_call_id = "c1"),
+                    ApiMessage("user", "attached image text"),
+                ),
+            )
+            server.takeRequest(); server.takeRequest()
+            val mergedReq = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val contents = mergedReq["contents"]!!.jsonArray
+            assertEquals(3, contents.size)
+            assertEquals("user", contents[2].jsonObject["role"]!!.jsonPrimitive.content)
+            assertEquals(2, contents[2].jsonObject["parts"]!!.jsonArray.size)
+            assertNull(contents[1].jsonObject["parts"]!!.jsonArray[0].jsonObject["thoughtSignature"])
         }
     }
 }

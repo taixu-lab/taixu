@@ -16,6 +16,7 @@ import top.wkbin.taixu.harness.LlmApiAdapter
 import top.wkbin.taixu.harness.ModelConfig
 import top.wkbin.taixu.harness.ProviderClient
 import top.wkbin.taixu.harness.ProviderStreamIo
+import top.wkbin.taixu.harness.StreamBudget
 import top.wkbin.taixu.harness.ToolCallStreamProgress
 import top.wkbin.taixu.harness.awaitFirstEventTimeout
 import top.wkbin.taixu.harness.core.LlmApi
@@ -42,9 +43,9 @@ internal class GeminiApi(
                     if (!ProviderClient.looksLikeJsonResponse(body)) {
                         throw IllegalStateException(ProviderClient.formatHttpErrorMessage(response.code, body))
                     }
-                    val decoder = GeminiResponseDecoder(json)
+                    val decoder = GeminiResponseDecoder(json, budget = StreamBudget())
                     decoder.acceptChunk(body)
-                    decoder.buildResult()
+                    decoder.finish(stream = false)
                 }
             } finally {
                 cancelHandle?.dispose()
@@ -68,7 +69,7 @@ internal class GeminiApi(
             call.execute().use { response ->
                 if (!response.isSuccessful) throw mapFailure(response)
                 val source = response.body.source()
-                val decoder = GeminiResponseDecoder(json, onReasoning, onToolProgress, onDelta)
+                val decoder = GeminiResponseDecoder(json, onReasoning, onToolProgress, onDelta, StreamBudget())
                 val eventBuf = StringBuilder()
                 fun flushEvent() {
                     val payload = eventBuf.toString().trim()
@@ -93,7 +94,7 @@ internal class GeminiApi(
                     }
                 }
                 flushEvent()
-                decoder.buildResult()
+                decoder.finish(stream = true)
             }
         } catch (io: IOException) {
             throw streamFailure(io, firstEventState.get(), firstEventTimeoutMs, okHttpClient.readTimeoutMillis.toLong())

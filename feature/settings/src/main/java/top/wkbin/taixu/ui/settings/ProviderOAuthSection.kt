@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import top.wkbin.taixu.harness.oauth.ProviderOAuthLoginState
@@ -62,11 +63,13 @@ internal fun ProviderOAuthSection(
     val scope = rememberCoroutineScope()
 
     var syncing by remember { mutableStateOf(false) }
+    var startingLogin by remember { mutableStateOf(false) }
+    var loginJob by remember(providerId) { mutableStateOf<Job?>(null) }
     var statusMessage by remember(providerId) { mutableStateOf<String?>(null) }
 
     val activeAuth = (loginState as? ProviderOAuthLoginState.Authorizing)
         ?.takeIf { it.provider == oauthProvider }
-    val loggingIn = activeAuth != null
+    val loggingIn = startingLogin || activeAuth != null
 
     fun openSystemBrowser(url: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -131,20 +134,28 @@ internal fun ProviderOAuthSection(
             RuntimeActionRow(modifier = Modifier.fillMaxWidth()) {
                 RuntimeButton(
                     onClick = {
+                        if (startingLogin || loggingIn || syncing) return@RuntimeButton
                         statusMessage = null
-                        scope.launch {
-                            runCatching {
-                                manager.login(oauthProvider) { url, userCode ->
-                                    if (userCode != null) {
-                                        statusMessage = "请在浏览器输入验证码 $userCode 完成授权…"
+                        startingLogin = true
+                        loginJob = scope.launch {
+                            try {
+                                runCatching {
+                                    manager.login(oauthProvider) { url, userCode ->
+                                        if (userCode != null) statusMessage = "请在浏览器输入验证码 $userCode 完成授权…"
+                                        openSystemBrowser(url)
                                     }
-                                    openSystemBrowser(url)
+                                }.onSuccess { acc ->
+                                    statusMessage = "登录成功：${acc.email ?: acc.accountId ?: "已完成"}"
+                                }.onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    statusMessage = err.message ?: "登录失败"
                                 }
-                            }.onSuccess { acc ->
-                                statusMessage = "登录成功：${acc.email ?: acc.accountId ?: "已完成"}"
-                            }.onFailure { err ->
-                                if (err is CancellationException) throw err
-                                statusMessage = err.message ?: "登录失败"
+                            } catch (cancelled: CancellationException) {
+                                statusMessage = "已取消 ${oauthProvider.displayName} 授权"
+                                throw cancelled
+                            } finally {
+                                startingLogin = false
+                                loginJob = null
                             }
                         }
                     },
@@ -157,6 +168,21 @@ internal fun ProviderOAuthSection(
                     } else {
                         Text(if (summary?.signedIn == true) "重新登录" else "浏览器登录")
                     }
+                }
+
+                if (loggingIn) {
+                    if (activeAuth?.authorizationUrl != null) {
+                        RuntimeOutlinedButton(
+                            onClick = {
+                                val cb = context.getSystemService(ClipboardManager::class.java)
+                                cb?.setPrimaryClip(ClipData.newPlainText("oauth_url", activeAuth.authorizationUrl))
+                                Toast.makeText(context, "已复制授权链接", Toast.LENGTH_SHORT).show()
+                            },
+                        ) { Text("复制授权链接") }
+                    }
+                    RuntimeOutlinedButton(
+                        onClick = { loginJob?.cancel() },
+                    ) { Text("取消授权") }
                 }
 
                 if (summary?.signedIn == true) {

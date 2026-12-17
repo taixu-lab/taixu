@@ -9,7 +9,7 @@ enum class DisplayTargetMode {
 
     companion object {
         fun parse(raw: String?): DisplayTargetMode = when (raw?.trim()?.lowercase()) {
-            "main", "physical", "default" -> MAIN
+            "main", "physical" -> MAIN
             "virtual", "vd", "twin" -> VIRTUAL
             else -> AUTO
         }
@@ -19,6 +19,7 @@ enum class DisplayTargetMode {
 data class DisplayRouteDecision(
     val useVirtualDisplay: Boolean,
     val reason: String,
+    val blocked: Boolean = false,
 )
 
 /**
@@ -38,14 +39,18 @@ object DisplayRoutingPolicy {
         foregroundPackage: String?,
         selfPackage: String? = null,
     ): DisplayRouteDecision {
+        if (mode == DisplayTargetMode.VIRTUAL) {
+            return if (!virtualScreenEnabled) {
+                DisplayRouteDecision(useVirtualDisplay = true, reason = "虚拟屏功能未开启，禁止静默回退主屏", blocked = true)
+            } else {
+                DisplayRouteDecision(useVirtualDisplay = true, reason = "显式指定虚拟屏 (display=virtual)")
+            }
+        }
         if (!virtualScreenEnabled) {
             return DisplayRouteDecision(useVirtualDisplay = false, reason = "虚拟屏功能未开启，操作主屏")
         }
         if (mode == DisplayTargetMode.MAIN) {
             return DisplayRouteDecision(useVirtualDisplay = false, reason = "显式指定主屏 (display=main)")
-        }
-        if (mode == DisplayTargetMode.VIRTUAL) {
-            return DisplayRouteDecision(useVirtualDisplay = true, reason = "显式指定虚拟屏 (display=virtual)")
         }
         val target = targetPackage?.trim().orEmpty()
         val foreground = foregroundPackage?.trim().orEmpty()

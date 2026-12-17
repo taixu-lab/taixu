@@ -66,7 +66,7 @@ class OpenCodeSessionHeadersTest(private val api: LlmApi) {
                 """{"type":"message_stop"}""",
             )
             LlmApi.GEMINI_GENERATE_CONTENT -> listOf(
-                """{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}]}""",
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""",
             )
         }
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")

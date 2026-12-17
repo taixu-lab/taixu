@@ -22,6 +22,7 @@ enum class SubscriptionOAuthProvider(
     val clientId: String,
     val scopes: List<String>,
     val allowedApiHosts: Set<String>,
+    val allowedApiPathPrefix: String,
 ) {
     OPENAI_CODEX(
         providerId = "openai_codex",
@@ -34,6 +35,7 @@ enum class SubscriptionOAuthProvider(
         clientId = "app_EMoamEEZ73f0CkXaXp7hrann",
         scopes = listOf("openid", "profile", "email", "offline_access"),
         allowedApiHosts = setOf("chatgpt.com"),
+        allowedApiPathPrefix = "/backend-api/codex",
     ),
     XAI_GROK(
         providerId = "xai_grok_oauth",
@@ -46,6 +48,7 @@ enum class SubscriptionOAuthProvider(
         clientId = "b1a00492-073a-47ea-816f-4c329264a828",
         scopes = listOf("openid", "profile", "email", "offline_access", "grok-cli:access", "api:access"),
         allowedApiHosts = setOf("cli-chat-proxy.grok.com"),
+        allowedApiPathPrefix = "/v1",
     ),
     ;
 

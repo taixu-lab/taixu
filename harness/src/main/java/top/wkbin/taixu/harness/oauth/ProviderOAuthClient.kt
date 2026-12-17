@@ -17,6 +17,7 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import top.wkbin.taixu.harness.ProviderStreamIo
 import top.wkbin.taixu.harness.mcp.oauth.OAuthEndpointPolicy
 import top.wkbin.taixu.harness.mcp.oauth.OAuthPkce
 import top.wkbin.taixu.harness.mcp.oauth.requireSecureEndpoint
@@ -194,7 +195,7 @@ internal class ProviderOAuthClient(
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                val text = resp.body.string()
+                val text = ProviderStreamIo.readUtf8Bounded(resp.body.source(), MAX_OAUTH_BODY_BYTES).first
                 check(resp.isSuccessful) { "获取订阅可用模型失败 HTTP ${resp.code}" }
                 val root = json.parseToJsonElement(text).jsonObject
                 val fromData = root["data"]?.jsonArray?.mapNotNull { (it as? JsonObject)?.let { o -> jsonString(o, "id") } }.orEmpty()
@@ -232,7 +233,7 @@ internal class ProviderOAuthClient(
         val req = Request.Builder().url(url).post(form).build()
         try {
             client.newCall(req).execute().use { resp ->
-                val text = resp.body.string()
+                val text = ProviderStreamIo.readUtf8Bounded(resp.body.source(), MAX_OAUTH_BODY_BYTES).first
                 val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
                 FormResponse(resp.code, resp.isSuccessful, obj)
             }
@@ -251,19 +252,23 @@ internal class ProviderOAuthClient(
         val refreshToken = jsonString(body, "refresh_token")?.takeIf { it.isNotBlank() } ?: fallbackRefresh
         val idToken = jsonString(body, "id_token")?.takeIf { it.isNotBlank() }
         val expiresIn = (body["expires_in"] as? JsonPrimitive)?.longOrNull ?: 3_600L
-        val claims = extractJwtClaims(accessToken, json) ?: idToken?.let { extractJwtClaims(it, json) }
-        if (provider == SubscriptionOAuthProvider.OPENAI_CODEX && claims?.chatgptAccountId.isNullOrBlank()) {
+        val accessClaims = extractJwtClaims(accessToken, json)
+        val idClaims = idToken?.let { extractJwtClaims(it, json) }
+        val accountId = accessClaims?.chatgptAccountId ?: idClaims?.chatgptAccountId
+        if (provider == SubscriptionOAuthProvider.OPENAI_CODEX && accountId.isNullOrBlank()) {
             throw IllegalStateException("Codex 凭据缺少 chatgpt_account_id 声明，请重新登录")
         }
         val scopes = jsonString(body, "scope")?.split(' ', ',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+        val email = accessClaims?.email ?: idClaims?.email
+        val displayName = accessClaims?.name ?: idClaims?.name ?: email
         return ProviderOAuthCredential(
             providerId = provider.providerId,
             accessToken = accessToken,
             refreshToken = refreshToken,
             idToken = idToken,
-            accountId = claims?.chatgptAccountId ?: claims?.subject,
-            email = claims?.email,
-            displayName = claims?.name ?: claims?.email,
+            accountId = accountId ?: accessClaims?.subject ?: idClaims?.subject,
+            email = email,
+            displayName = displayName,
             scopes = scopes,
             expiresAtMs = nowMs + expiresIn.coerceAtLeast(1L) * 1_000L,
             updatedAtMs = nowMs,
@@ -278,6 +283,7 @@ internal class ProviderOAuthClient(
 
     private companion object {
         const val CODEX_ORIGINATOR = "taixu"
+        const val MAX_OAUTH_BODY_BYTES = 512L * 1024L
         val TERMINAL_REFRESH_ERRORS = setOf(
             "invalid_grant",
             "invalid_refresh_token",

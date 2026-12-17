@@ -1,14 +1,15 @@
 package top.wkbin.taixu.harness.oauth
 
-import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.wkbin.taixu.harness.ModelConfig
 
 /**
@@ -25,6 +26,7 @@ class ProviderOAuthManager internal constructor(
 ) {
     private val mutexes = ConcurrentHashMap<SubscriptionOAuthProvider, Mutex>()
     private val generations = ConcurrentHashMap<SubscriptionOAuthProvider, AtomicLong>()
+    private val inFlightRefreshes = ConcurrentHashMap<SubscriptionOAuthProvider, CompletableDeferred<ProviderOAuthCredential>>()
     private val _summaries = MutableStateFlow(buildSummaries(storage.loadAll()))
     val summaries: StateFlow<Map<SubscriptionOAuthProvider, ProviderOAuthAccountSummary>> = _summaries.asStateFlow()
 
@@ -73,6 +75,7 @@ class ProviderOAuthManager internal constructor(
     suspend fun logout(provider: SubscriptionOAuthProvider) {
         mutexFor(provider).withLock {
             genFor(provider).incrementAndGet()
+            inFlightRefreshes.remove(provider)
             storage.delete(provider.providerId)
             refreshSummariesLocked()
         }
@@ -108,40 +111,80 @@ class ProviderOAuthManager internal constructor(
             return currentBeforeLock
         }
 
-        val capturedGen = genFor(provider).get()
-        return mutexFor(provider).withLock {
-            if (genFor(provider).get() != capturedGen) {
-                throw IllegalStateException("${provider.displayName} 登录状态已变更，请重新发起请求")
-            }
+        val lock = mutexFor(provider)
+        var capturedGen = 0L
+        var refreshToken = ""
+        var leaderDeferred: CompletableDeferred<ProviderOAuthCredential>? = null
+        var joinDeferred: CompletableDeferred<ProviderOAuthCredential>? = null
+
+        lock.withLock {
+            capturedGen = genFor(provider).get()
             val latest = storage.loadAll()[provider.providerId]
                 ?: throw IllegalStateException("请先登录 ${provider.displayName} 订阅账号")
             if (!forceRefresh && latest.expiresAtMs > nowMs() + REFRESH_SKEW_MS) {
-                return@withLock latest
+                return latest
             }
-            val refreshToken = latest.refreshToken?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("${provider.displayName} 登录已过期且无刷新令牌，请重新登录")
-            val refreshed = try {
-                client.refresh(provider, refreshToken)
-            } catch (terminal: ProviderOAuthTerminalException) {
-                storage.delete(provider.providerId)
+            val existing = inFlightRefreshes[provider]
+            if (existing != null && existing.isActive) {
+                joinDeferred = existing
+            } else {
+                refreshToken = latest.refreshToken?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("${provider.displayName} 登录已过期且无刷新令牌，请重新登录")
+                val created = CompletableDeferred<ProviderOAuthCredential>()
+                inFlightRefreshes[provider] = created
+                leaderDeferred = created
+            }
+        }
+
+        joinDeferred?.let { return it.await() }
+        val deferred = leaderDeferred!!
+        return try {
+            val refreshed = client.refresh(provider, refreshToken)
+            lock.withLock {
+                inFlightRefreshes.remove(provider, deferred)
+                if (genFor(provider).get() != capturedGen) {
+                    val stale = IllegalStateException("${provider.displayName} 登录已退出，刷新结果已丢弃")
+                    deferred.completeExceptionally(stale)
+                    throw stale
+                }
+                storage.save(refreshed)
                 refreshSummariesLocked()
-                throw terminal
+                deferred.complete(refreshed)
+                refreshed
             }
-            if (genFor(provider).get() != capturedGen) {
-                throw IllegalStateException("${provider.displayName} 登录已退出，刷新结果已丢弃")
+        } catch (terminal: ProviderOAuthTerminalException) {
+            lock.withLock {
+                inFlightRefreshes.remove(provider, deferred)
+                if (genFor(provider).get() == capturedGen) {
+                    storage.delete(provider.providerId)
+                    refreshSummariesLocked()
+                }
             }
-            storage.save(refreshed)
-            refreshSummariesLocked()
-            refreshed
+            deferred.completeExceptionally(terminal)
+            throw terminal
+        } catch (other: Throwable) {
+            inFlightRefreshes.remove(provider, deferred)
+            deferred.completeExceptionally(other)
+            throw other
         }
     }
 
     private fun validateApiTarget(provider: SubscriptionOAuthProvider, baseUrl: String) {
-        val uri = runCatching { URI(baseUrl.trim()) }.getOrNull()
-        val host = uri?.host?.lowercase().orEmpty()
-        val scheme = uri?.scheme?.lowercase().orEmpty()
-        require(scheme == "https" && host in provider.allowedApiHosts) {
-            "${provider.displayName} 订阅令牌仅允许发送至官方端点 (${provider.allowedApiHosts.joinToString()})，拒绝发送至：${baseUrl.take(80)}"
+        val url = baseUrl.trim().toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("${provider.displayName} 接口地址格式无效：${baseUrl.take(80)}")
+        val host = url.host.lowercase()
+        val path = url.encodedPath
+        val prefix = provider.allowedApiPathPrefix
+        val pathAllowed = path == prefix || path.startsWith("$prefix/")
+        require(
+            url.scheme == "https" &&
+                url.port == 443 &&
+                url.username.isEmpty() &&
+                url.password.isEmpty() &&
+                host in provider.allowedApiHosts &&
+                pathAllowed,
+        ) {
+            "${provider.displayName} 订阅令牌仅允许发送至官方端点 (${provider.allowedApiHosts.joinToString()}$prefix)，拒绝发送至：${baseUrl.take(80)}"
         }
     }
 
@@ -150,14 +193,18 @@ class ProviderOAuthManager internal constructor(
         provider: SubscriptionOAuthProvider,
         cred: ProviderOAuthCredential,
     ): String {
-        if (provider != SubscriptionOAuthProvider.OPENAI_CODEX) return existing
-        val accountId = cred.accountId?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Codex 凭据缺少工作区 accountId，请重新登录")
         val filtered = existing.lineSequence()
-            .filterNot { it.trim().startsWith("ChatGPT-Account-Id:", ignoreCase = true) }
             .filter { it.isNotBlank() }
+            .filterNot {
+                val lower = it.trim().lowercase()
+                lower.startsWith("authorization:") || lower.startsWith("chatgpt-account-id:")
+            }
             .toMutableList()
-        filtered += "ChatGPT-Account-Id: $accountId"
+        if (provider == SubscriptionOAuthProvider.OPENAI_CODEX) {
+            val accountId = cred.accountId?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Codex 凭据缺少工作区 accountId，请重新登录")
+            filtered += "ChatGPT-Account-Id: $accountId"
+        }
         return filtered.joinToString("\n")
     }
 

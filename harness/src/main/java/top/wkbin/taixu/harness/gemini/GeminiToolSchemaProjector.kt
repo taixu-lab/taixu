@@ -14,23 +14,37 @@ import kotlinx.serialization.json.put
 
 /**
  * 将标准 JSON Schema 投影为 Google Gemini `functionDeclarations.parameters` 接受的受限 OpenAPI 子集：
- * - 剥离 `$schema`、`$id`、`$comment`、`additionalProperties`、`default`；
+ * - 采用白名单过滤（丢弃 `$schema`、`$ref`、`exclusiveMinimum`、`additionalProperties` 等不被支持字段，`const` 转为 `enum`）；
  * - 展平可空联合类型（`"type": ["string", "null"]` 或 `anyOf` / `oneOf` 含 `null`）为目标类型 + `nullable: true`；
- * - 合并 `allOf` 节点中的 `properties` 与 `required`。
+ * - 合并 `allOf` 节点中的 `properties` 与 `required`，并限制最大递归深度防栈溢出；
+ * - 不对无参 `object` 注入空的 `"properties": {}`。
  */
 internal object GeminiToolSchemaProjector {
-    private val STRIPPED_KEYS = setOf(
-        "\$schema",
-        "\$id",
-        "\$comment",
-        "additionalProperties",
-        "default",
-        "title",
+    private const val MAX_DEPTH = 16
+    private val ALLOWED_KEYS = setOf(
+        "type",
+        "format",
+        "description",
+        "nullable",
+        "enum",
+        "items",
+        "properties",
+        "required",
+        "minItems",
+        "maxItems",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "propertyOrdering",
+        "example",
     )
 
-    fun project(schema: JsonObject): JsonObject = projectObject(schema)
+    fun project(schema: JsonObject): JsonObject = projectObject(schema, depth = 0)
 
-    private fun projectObject(obj: JsonObject): JsonObject {
+    private fun projectObject(obj: JsonObject, depth: Int): JsonObject {
+        if (depth >= MAX_DEPTH) return buildJsonObject { put("type", "string") }
         val merged = linkedMapOf<String, JsonElement>()
         var nullable = (obj["nullable"] as? JsonPrimitive)?.contentOrNull == "true"
 
@@ -38,7 +52,7 @@ internal object GeminiToolSchemaProjector {
         val allOfProps = linkedMapOf<String, JsonElement>()
         val allOfRequired = linkedSetOf<String>()
         (obj["allOf"] as? JsonArray)?.forEach { item ->
-            val sub = (item as? JsonObject)?.let(::projectObject) ?: return@forEach
+            val sub = (item as? JsonObject)?.let { projectObject(it, depth + 1) } ?: return@forEach
             (sub["properties"] as? JsonObject)?.let { allOfProps.putAll(it) }
             (sub["required"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }?.let { allOfRequired.addAll(it) }
         }
@@ -58,11 +72,11 @@ internal object GeminiToolSchemaProjector {
                 }
             }
             if (nonNull.isNotEmpty()) {
-                val chosen = projectObject(nonNull.first())
+                val chosen = projectObject(nonNull.first(), depth + 1)
                 val mergedProps = linkedMapOf<String, JsonElement>()
                 val mergedReq = linkedSetOf<String>()
                 nonNull.forEach { variant ->
-                    val proj = projectObject(variant)
+                    val proj = projectObject(variant, depth + 1)
                     (proj["properties"] as? JsonObject)?.let { mergedProps.putAll(it) }
                     (proj["required"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }?.let { mergedReq.addAll(it) }
                 }
@@ -82,9 +96,12 @@ internal object GeminiToolSchemaProjector {
         }
 
         obj.forEach { (key, value) ->
-            if (key in STRIPPED_KEYS || key == "anyOf" || key == "oneOf" || key == "allOf") return@forEach
-            when (key) {
-                "type" -> {
+            when {
+                key == "const" && value is JsonPrimitive -> {
+                    merged["enum"] = JsonArray(listOf(value))
+                }
+                key !in ALLOWED_KEYS -> return@forEach
+                key == "type" -> {
                     when (value) {
                         is JsonArray -> {
                             val types = value.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
@@ -95,18 +112,18 @@ internal object GeminiToolSchemaProjector {
                         else -> merged["type"] = value
                     }
                 }
-                "properties" -> {
+                key == "properties" -> {
                     val map = linkedMapOf<String, JsonElement>()
                     (value as? JsonObject)?.forEach { (propName, propVal) ->
-                        map[propName] = (propVal as? JsonObject)?.let(::projectObject) ?: propVal
+                        map[propName] = (propVal as? JsonObject)?.let { projectObject(it, depth + 1) } ?: propVal
                     }
-                    merged["properties"] = JsonObject(map)
+                    if (map.isNotEmpty()) merged["properties"] = JsonObject(map)
                 }
-                "items" -> {
+                key == "items" -> {
                     merged["items"] = when (value) {
-                        is JsonObject -> projectObject(value)
+                        is JsonObject -> projectObject(value, depth + 1)
                         is JsonArray -> value.firstOrNull()?.let { first ->
-                            (first as? JsonObject)?.let(::projectObject) ?: first
+                            (first as? JsonObject)?.let { projectObject(it, depth + 1) } ?: first
                         } ?: buildJsonObject { put("type", "string") }
                         else -> value
                     }
@@ -135,9 +152,6 @@ internal object GeminiToolSchemaProjector {
         }
         if (nullable && merged.containsKey("type")) {
             merged["nullable"] = JsonPrimitive(true)
-        }
-        if (merged["type"]?.jsonPrimitive?.contentOrNull == "object" && !merged.containsKey("properties")) {
-            merged["properties"] = buildJsonObject {}
         }
         return JsonObject(merged)
     }

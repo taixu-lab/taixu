@@ -81,7 +81,7 @@ object HostCapabilityDirectory {
                 "会打开聊天「分身」页看画面，进度走系统通知；不依赖「显示在其他应用上层」。",
             listOf("session"),
         ),
-        DeferredAction("virtual_screen_launch", "在虚拟屏启动目标应用（先 virtual_screen_ensure 建屏）。", listOf("package", "session"), listOf("package")),
+        DeferredAction("virtual_screen_launch", "在虚拟屏启动目标应用（先 virtual_screen_ensure 建屏）。", listOf("package", "display", "session"), listOf("package")),
         DeferredAction(
             "virtual_screen_screenshot",
             "抓取虚拟屏画面。不填 path 时图片直接附在工具结果上，不必再 read；只在主模型需要亲自看画面时使用。",
