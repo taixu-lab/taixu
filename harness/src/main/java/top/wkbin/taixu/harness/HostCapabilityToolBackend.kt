@@ -109,9 +109,8 @@ class HostCapabilityToolBackend(
             return virtualScreenHostActions { metadata["image_payload"] = it }.execute(action, args)
         }
 
-        // settings_put system 命名空间优先走 Android ContentResolver API（需 WRITE_SETTINGS），
-        // 避免 Shizuku shell 在部分国产 ROM 上被 SettingsProvider 静默拒绝（exit 22）。
-        // secure/global 命名空间需 WRITE_SECURE_SETTINGS（第三方应用不可得），仍走 shell。
+        val beforeWriteState = HostWriteVerifier.readBefore(action, args, manager)
+        // settings_put system 命名空间优先走 Android ContentResolver API（需 WRITE_SETTINGS）
         if (action == "settings_put") {
             val namespace = requireSettingsNamespace(args)
             val key = requireHostIdentifier(args, "key", SETTINGS_KEY)
@@ -119,11 +118,8 @@ class HostCapabilityToolBackend(
             if (namespace == "system") {
                 val apiOk = manager.writeSystemSetting(key, value)
                 if (apiOk) {
-                    Log.i(
-                        "TaiXu-Host",
-                        secretRedactor.redact("action=settings_put via API success: system.$key=$value"),
-                    )
-                    return true to "mode api · exit 0\n[Android API] settings put system $key = $value"
+                    Log.i("TaiXu-Host", secretRedactor.redact("action=settings_put via API success: system.$key=$value"))
+                    return HostWriteVerifier.verifyAfter(action, args, manager, beforeWriteState, "mode api · exit 0\n[Android API] settings put system $key = $value")
                 }
                 // API 写入失败（通常是未授权 WRITE_SETTINGS），发事件引导用户授权，然后回退 shell
                 eventBus?.emit(
@@ -241,7 +237,7 @@ class HostCapabilityToolBackend(
                 gui.sendKey(JsonArgs.requireString(args, "key")).fold({ true to it }, ::guiError)
             }
             "app_launch" -> {
-                refuseMainScreenSteal(args, "app_launch", virtualScreenEnabled)?.let { return it }
+                checkMainScreenRoute(args, "app_launch", virtualScreenEnabled, hostGuiController)?.let { return it }
                 val gui = hostGuiController ?: return false to "未初始化 GUI 控制器"
                 gui.launchApp(requireHostIdentifier(args, "package", PACKAGE_NAME)).fold({ true to it }, ::guiError)
             }
@@ -280,13 +276,9 @@ class HostCapabilityToolBackend(
                         is BinderOutcome.Success -> {
                             Log.i("TaiXu-Host", "action=$action via binder success pkg=$packageName")
                             if (action in APP_DATABASE_GUARDED_ACTIONS) androidAppManager?.synchronize()
-                            return true to buildString {
-                                append("mode shizuku-api · exit 0")
-                                append("\n[Android Binder] $action $packageName 成功")
-                                if (action == "app_grant_permission") {
-                                    append(" 权限=").append(requireHostIdentifier(args, "permission", ANDROID_PERMISSION))
-                                }
-                            }
+                            val okOut = "mode shizuku-api · exit 0\n[Android Binder] $action $packageName 成功" +
+                                if (action == "app_grant_permission") " 权限=${requireHostIdentifier(args, "permission", ANDROID_PERMISSION)}" else ""
+                            return HostWriteVerifier.verifyAfter(action, args, manager, beforeWriteState, okOut)
                         }
                         is BinderOutcome.Failed ->
                             return false to "宿主侧拒绝该操作：${binderOutcome.message}（模式=${info.mode.shortLabel}）。请核对包名/权限名后重试。"
@@ -323,6 +315,7 @@ class HostCapabilityToolBackend(
                     // Keep the agent's next app_list read coherent with the mutation it just made.
                     androidAppManager?.synchronize()
                 }
+                if (result.success) return HostWriteVerifier.verifyAfter(action, args, manager, beforeWriteState, body)
                 result.success to body
             }
         }
@@ -358,7 +351,7 @@ class HostCapabilityToolBackend(
         canInject = { true },
         // 未配专用手机模型时，用当前激活/默认主模型代跑（关工具、开视觉）。
         fallbackMainModel = providerClient?.let { client -> { client.resolveConfigured() } },
-        phoneSkillCoordinator = phoneSkillCoordinator,
+        phoneSkillCoordinator = phoneSkillCoordinator, privilegeManager = privilegeManager,
     )
 
     private fun requireSettingsNamespace(args: JsonObject): String {
