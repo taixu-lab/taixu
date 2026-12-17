@@ -96,6 +96,8 @@ class DistroConfigurator(
             Acquire::Retries "3";
             Acquire::http::Timeout "60";
             Acquire::https::Timeout "60";
+            Acquire::http::Pipeline-Depth "0";
+            Acquire::https::Pipeline-Depth "0";
             // 手机网络 IPv6 半残时 apt 会长时间假死，强制 IPv4
             Acquire::ForceIPv4 "true";
             // 跳过 Translation 翻译文件下载（省约 24MB / 次 apt update）
@@ -365,6 +367,7 @@ class DistroConfigurator(
         HostBridgeCliScript.SHIMS.forEach { (name, body) ->
             File(binDir, name).apply { writeText(body); runCatching { Os.chmod(absolutePath, 0x1ED) } }
         }
+        File(binDir, "taixu-apt").apply { writeText(AptSelfHealScript.SCRIPT); runCatching { Os.chmod(absolutePath, 0x1ED) } }
 
         // 迁移收尾：清理历史版本写入的共享密钥文件（旧脚本会因此失效，需重启会话刷新凭据）
         File(pathManager.taixuRootDir(distroId), ".bridge-key").takeIf { it.exists() }?.delete()
