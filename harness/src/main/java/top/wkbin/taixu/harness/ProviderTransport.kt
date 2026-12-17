@@ -1,5 +1,6 @@
 package top.wkbin.taixu.harness
 
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -14,6 +15,7 @@ import top.wkbin.taixu.core.network.InFlightLlmCallTracker
 import top.wkbin.taixu.core.network.NetworkChangeAbortInterceptor
 import top.wkbin.taixu.core.network.NetworkSwitchedIOException
 import top.wkbin.taixu.harness.bot.TaskBudgetGuard
+import top.wkbin.taixu.harness.core.LlmApi
 import top.wkbin.taixu.harness.diagnostics.withRequestDiagnostics
 
 /** Request policy shared by every wire API; independent of persisted model selection. */
@@ -49,7 +51,10 @@ internal class ProviderTransport(
         val transcript = sanitizeApiTranscript(messages)
         suspend fun sendOnce(): ChatResult = budgeted(sessionKey, model, httpClient) { capped, client ->
             val apis = if (client === httpClient) ordinaryApis else adapters(client)
-            request(capped, sessionKey) { selected -> apis.forModel(selected).chat(selected, transcript) }
+            request(capped, sessionKey) { selected ->
+                val effective = withResponsesPromptCacheKey(selected, sessionKey)
+                apis.forModel(effective).chat(effective, transcript)
+            }
         }
         val result = try {
             sendOnce()
@@ -93,7 +98,8 @@ internal class ProviderTransport(
             val client = if (onRequest == null) managed else managed.withRequestDiagnostics(onRequest)
             val registry = if (client === streamClient) streamApis else adapters(client)
             request(capped, sessionKey) { selected ->
-                registry.forModel(selected).chatStream(selected, transcript, timedReasoning, trackedToolProgress, timedDelta)
+                val effective = withResponsesPromptCacheKey(selected, sessionKey)
+                registry.forModel(effective).chatStream(effective, transcript, timedReasoning, trackedToolProgress, timedDelta)
             }
         }
         val result = try {
@@ -135,8 +141,29 @@ internal class ProviderTransport(
         throw failure
     }
 
+    private fun withResponsesPromptCacheKey(model: ModelConfig, sessionKey: String?): ModelConfig =
+        if (model.api == LlmApi.OPENAI_RESPONSES && model.promptCacheKey == null && !sessionKey.isNullOrBlank()) {
+            model.copy(promptCacheKey = responsesPromptCacheKey(sessionKey))
+        } else {
+            model
+        }
+
     companion object {
         private const val NETWORK_SWITCH_SETTLE_MS = 250L
+    }
+}
+
+internal fun responsesPromptCacheKey(sessionKey: String?): String? {
+    val trimmed = sessionKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val safeAscii = trimmed.all {
+        it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '_' || it == ':' || it == '-'
+    }
+    return if (safeAscii && trimmed.length <= 58) {
+        "taixu:$trimmed"
+    } else {
+        val digest = MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        "taixu:${hex.take(56)}"
     }
 }
 

@@ -60,6 +60,8 @@ data class ModelConfig(
     val promptCachingEnabled: Boolean = false,
     /** 是否使用 1 小时缓存 TTL（cache_control.ttl=1h + 扩展 beta 头）；默认 5 分钟。 */
     val promptCacheTtl1h: Boolean = false,
+    /** OpenAI Responses API 稳定会话前缀缓存键（<= 64 字符）；由运输层按会话 ID 派生。 */
+    val promptCacheKey: String? = null,
     /**
      * 等待首个模型事件或心跳的毫秒数。默认 90 秒；0 表示关闭这项本机上限。
      * 由全局设置在解析模型时写入，不是供应商接口参数。

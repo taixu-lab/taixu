@@ -134,6 +134,9 @@ internal fun buildResponsesRequest(model: ModelConfig, messages: List<ApiMessage
         put("model", model.model)
         put("stream", stream)
         put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
+        model.promptCacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            put("prompt_cache_key", it.take(64))
+        }
         model.temperature?.let { put("temperature", it) }
         model.topP?.let { put("top_p", it) }
         // Responses API 的输出上限字段名与 chat/completions 不同
@@ -148,7 +151,8 @@ internal fun buildResponsesRequest(model: ModelConfig, messages: List<ApiMessage
         ))
         // 推理开关/强度：Responses 专用 reasoning.effort 格式
         ReasoningAdapter.responsesFields(model).forEach { (key, value) -> put(key, value) }
-        if (systemPrompt.isNotBlank()) put("instructions", systemPrompt.toString())
+        val cleanInstructions = top.wkbin.taixu.harness.diagnostics.PromptCacheBoundary.stripMarker(systemPrompt.toString())
+        if (cleanInstructions.isNotBlank()) put("instructions", cleanInstructions)
         put("input", inputItems)
         // 仅 NATIVE 模式注入标准 tools；纯净模式与 JSON_TEXT / DISABLED 均不注入
         if (model.capabilities.nativeTools && dynamicTools.isNotEmpty()) {

@@ -286,22 +286,18 @@ internal class ChatApi(
             }
             put("messages", buildJsonArray {
                 effectiveMessages.forEach { msg ->
+                    val contentText = if (msg.role == "system") msg.content?.let(top.wkbin.taixu.harness.diagnostics.PromptCacheBoundary::stripMarker) else msg.content
                     add(buildJsonObject {
                         put("role", JsonPrimitive(msg.role))
                         if (msg.imageUrls.isNotEmpty()) {
                             put("content", buildJsonArray {
-                                if (!msg.content.isNullOrBlank()) {
-                                    add(buildJsonObject {
-                                        put("type", JsonPrimitive("text"))
-                                        put("text", JsonPrimitive(msg.content))
-                                    })
+                                if (!contentText.isNullOrBlank()) {
+                                    add(buildJsonObject { put("type", JsonPrimitive("text")); put("text", JsonPrimitive(contentText)) })
                                 }
                                 msg.imageUrls.forEach { url ->
                                     add(buildJsonObject {
                                         put("type", JsonPrimitive("image_url"))
-                                        put("image_url", buildJsonObject {
-                                            put("url", JsonPrimitive(url))
-                                        })
+                                        put("image_url", buildJsonObject { put("url", JsonPrimitive(url)) })
                                     })
                                 }
                             })
@@ -309,7 +305,7 @@ internal class ChatApi(
                             // Strict OpenAI-compatible gateways deserialize content as a required
                             // String; never omit it. Assistant tool-call turns legitimately have no
                             // text, so send an empty string instead.
-                            put("content", JsonPrimitive(msg.content ?: ""))
+                            put("content", JsonPrimitive(contentText ?: ""))
                         }
                         msg.reasoning_content?.let { put("reasoning_content", JsonPrimitive(it)) }
                         msg.tool_call_id?.let { put("tool_call_id", JsonPrimitive(it)) }
