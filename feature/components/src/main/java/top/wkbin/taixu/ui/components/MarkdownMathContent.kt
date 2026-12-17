@@ -215,7 +215,8 @@ internal fun MarkdownDisplayMathBlock(
 
     val fontsReady = RaTeXFontRegistry.rememberFontsReady()
     val density = LocalDensity.current
-    val fontSizePx = with(density) { 17.sp.toPx() }
+    val baseSp = if (reading.body.fontSize != TextUnit.Unspecified) reading.body.fontSize else 15.sp
+    val fontSizePx = with(density) { (baseSp * 1.13f).toPx() }
     val inkColor = RuntimeTheme.colorScheme.onSurface
     val renderer = remember(displayList, inkColor, fontSizePx) {
         RaTeXRenderer(

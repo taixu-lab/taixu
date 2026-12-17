@@ -40,7 +40,10 @@ class IncrementalMarkdown<B>(private val parse: (String) -> List<B>) {
         tail.append('\n')
         val completeLine = line.toString()
         line.clear()
-        if (completeLine.trimStart().startsWith("```")) fenced = !fenced
+        if (completeLine.trimStart().startsWith("```")) {
+            mathFence = null
+            fenced = !fenced
+        }
         if (!fenced) {
             val trimmed = completeLine.trim()
             when {

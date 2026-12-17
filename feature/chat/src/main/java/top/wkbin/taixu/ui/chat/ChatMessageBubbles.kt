@@ -31,9 +31,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import top.wkbin.taixu.ui.components.RuntimeButton as Button
 import top.wkbin.taixu.ui.miuix.*
 import top.wkbin.taixu.ui.components.RuntimeCircularProgressIndicator as CircularProgressIndicator
@@ -584,7 +586,7 @@ internal fun ThinkingBlock(
                         .fillMaxWidth()
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            manualExpanded = false
+                            manualExpanded = tailWindow
                         }
                         .padding(top = 12.dp, bottom = 4.dp),
                 ) {
@@ -634,7 +636,9 @@ internal fun ThinkingBlock(
                         ThinkingTailWindow(
                             enabled = tailWindow,
                             lineHeightSp = bodyStyle.lineHeight.value,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().let { base ->
+                                if (!tailWindow && live) base.heightIn(max = 320.dp).verticalScroll(rememberScrollState()) else base
+                            },
                         ) {
                             SelectionContainer {
                                 Text(

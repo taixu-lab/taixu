@@ -3,13 +3,16 @@ package top.wkbin.taixu.core.markdown
 /**
  * 纯 Kotlin LaTeX 定界符归一化与行内公式扫描器（零 Android 依赖）。
  *
- * 1. `normalize(source)` 在块级解析前把成对的 `\(...\)` 与独占行的 `\[...\]`
- *    等长替换为 `$$...$$`，保留公式内反斜杠与下划线且不改变源码字符偏移；
- *    跳过代码围栏、行内反引号与转义方括号（如 `arr\[0\]`），未闭合保持原文。
- * 2. `findInlineMath(text)` 识别行内 `$...$` 与 `$$...$$`，兼容紧贴中文字符与括号，
- *    同时排除孤立货币符号（如 `$4 和 $x$` 或 `$100-$200`）。
+ * 1. `normalize(source)` 在块级解析前仅把独占行的 `\[...\]` 等长替换为 `$$...$$`，
+ *    保留公式内反斜杠与下划线，跳过代码围栏、行内反引号与转义方括号（如 `arr\[0\]`）；
+ *    行内 `\(...\)` 原样保留并在 `findInlineMath` 中按 `displayStyle = false` 直接识别。
+ * 2. `findInlineMath(text)` 识别行内 `$...$`、`$$...$$` 与 `\(...\)`，兼容紧贴中文字符与括号，
+ *    同时排除孤立货币符号（如 `$4 和 $x$`、`价格$5，公式$\alpha$`、`$100-$200`）与含反引号跨段。
  */
 object TexMathDelimiters {
+
+    private val CURRENCY_LEADING_REGEX = Regex("^\\d+(?:[.,]\\d+)?[\\s\\u3001\\u3002\\uFF0C\\uFF1B\\uFF1A\\u4E00-\\u9FFF]")
+    private val MATH_OPERATOR_REGEX = Regex("[\\\\^_=+*/<>]")
 
     data class InlineMathToken(
         val start: Int,
@@ -20,7 +23,7 @@ object TexMathDelimiters {
     )
 
     fun normalize(source: String): String {
-        if ("\\(" !in source && "\\[" !in source) return source
+        if ("\\[" !in source) return source
         val output = StringBuilder(source)
         var fence: String? = null
         var lineStart = 0
@@ -55,15 +58,6 @@ object TexMathDelimiters {
                     val run = source.runLength(index, '`')
                     index = codeSpanEnd(source, index + run, run) ?: (index + run)
                 }
-                char == '\\' && source.getOrNull(index + 1) == '(' -> {
-                    val close = findClose(source, index + 2, ')', allowBlankLines = false)
-                    if (close == null) {
-                        index += 2
-                    } else {
-                        output.replaceDelimiters(index, close)
-                        index = close + 2
-                    }
-                }
                 char == '\\' && source.getOrNull(index + 1) == '[' && source.isLineStart(lineStart, index) -> {
                     val close = findClose(source, index + 2, ']', allowBlankLines = true)
                         ?.takeIf { source.isLineEnd(it + 2) }
@@ -82,21 +76,39 @@ object TexMathDelimiters {
     }
 
     fun findInlineMath(text: String): List<InlineMathToken> {
-        if ('$' !in text) return emptyList()
+        if ('$' !in text && "\\(" !in text) return emptyList()
         val tokens = mutableListOf<InlineMathToken>()
         var i = 0
         val n = text.length
         while (i < n) {
             val c = text[i]
             when {
+                c == '\\' && i + 1 < n && text[i + 1] == '(' -> {
+                    val close = findClose(text, i + 2, ')', allowBlankLines = false)
+                    if (close != null) {
+                        val latex = text.substring(i + 2, close)
+                        if (latex.isNotBlank()) {
+                            tokens += InlineMathToken(
+                                start = i,
+                                end = close + 2,
+                                latex = latex,
+                                displayStyle = false,
+                                rawSource = text.substring(i, close + 2),
+                            )
+                            i = close + 2
+                            continue
+                        }
+                    }
+                    i += 2
+                }
                 c == '\\' && i + 1 < n -> i += 2
                 c == '`' -> {
                     val run = text.runLength(i, '`')
                     i = codeSpanEnd(text, i + run, run) ?: (i + run)
                 }
                 c == '[' -> {
-                    val link = inlineMarkdownLinkRegex.find(text, i)
-                    if (link != null && link.range.first == i) {
+                    val link = inlineMarkdownLinkRegex.matchAt(text, i)
+                    if (link != null) {
                         i = link.range.last + 1
                     } else {
                         i += 1
@@ -163,19 +175,25 @@ object TexMathDelimiters {
         var i = from
         while (i < text.length) {
             val c = text[i]
-            if (c == '\n' || c == '\r') return -1
+            if (c == '\n' || c == '\r' || c == '`') return -1
             if (c == '\\') {
                 i += 2
                 continue
             }
             if (c == '$') {
                 if (i + 1 < text.length && text[i + 1] == '$') return -1
-                return if (canCloseSingleDollar(text, i) && text.substring(from, i).isNotBlank()) i else -1
+                if (!canCloseSingleDollar(text, i)) return -1
+                val inner = text.substring(from, i)
+                if (inner.isBlank() || isLikelyCurrencyText(inner)) return -1
+                return i
             }
             i += 1
         }
         return -1
     }
+
+    private fun isLikelyCurrencyText(inner: String): Boolean =
+        CURRENCY_LEADING_REGEX.containsMatchIn(inner) && !MATH_OPERATOR_REGEX.containsMatchIn(inner)
 
     private fun canOpenSingleDollar(text: String, index: Int): Boolean {
         val prev = text.getOrNull(index - 1)

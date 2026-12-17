@@ -65,3 +65,6 @@
     public void d(kotlin.jvm.functions.Function0);
     public void d(java.lang.Throwable, kotlin.jvm.functions.Function0);
 }
+
+# === RaTeX 原生矢量公式（AAR 无内置 consumer rules，防御性保活） ===
+-keep class io.ratex.** { *; }

@@ -1,8 +1,6 @@
 package top.wkbin.taixu.ui.components
 
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -99,13 +97,16 @@ internal class SmoothTextRevealNode(
         val partialAlpha = (snapshot.progress - fullCount).coerceIn(0f, 1f)
         if (partialAlpha > 0f) {
             cachedNextPath?.let { path ->
-                clipPath(path) {
-                    alphaPaint.alpha = partialAlpha
-                    drawContext.canvas.saveLayer(Rect(Offset.Zero, size), alphaPaint)
-                    try {
-                        contentScope.drawContent()
-                    } finally {
-                        drawContext.canvas.restore()
+                val glyphBounds = path.getBounds().inflate(2f)
+                if (!glyphBounds.isEmpty) {
+                    clipPath(path) {
+                        alphaPaint.alpha = partialAlpha
+                        drawContext.canvas.saveLayer(glyphBounds, alphaPaint)
+                        try {
+                            contentScope.drawContent()
+                        } finally {
+                            drawContext.canvas.restore()
+                        }
                     }
                 }
             }

@@ -151,9 +151,12 @@ internal object RaTeXFontRegistry {
         if (ready) return true
         val appContext = LocalContext.current.applicationContext
         LaunchedEffect(appContext) {
-            withContext(Dispatchers.IO) {
-                ensureLoadedBlocking(appContext)
+            if (!loaded.get()) {
+                withContext(Dispatchers.IO) {
+                    ensureLoadedBlocking(appContext)
+                }
             }
+            if (loaded.get()) readyState.value = true
         }
         return ready
     }
@@ -172,7 +175,6 @@ internal object RaTeXFontRegistry {
                 }
             }
             loaded.set(true)
-            readyState.value = true
         }
     }
 
