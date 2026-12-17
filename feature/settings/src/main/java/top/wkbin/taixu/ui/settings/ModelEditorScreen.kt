@@ -520,6 +520,7 @@ internal fun ModelEditorContent(
         }
 
         // ---- 3. API 凭证与密钥池 ----
+        if (provider.id == "openai_codex" || provider.id == "xai_grok_oauth") item { ProviderOAuthSection(provider.id) { selectedModels = selectedModels + it } }
         if (!provider.id.startsWith("plugin.") || combinedKey.isNotBlank()) item {
             RuntimeSectionTitle("API 密钥池 · ${keyList.count { it.isNotBlank() }} 个已配置")
             RuntimeCard(

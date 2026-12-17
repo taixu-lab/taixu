@@ -59,6 +59,31 @@
       ]
     },
     {
+      "id": "openai_codex",
+      "name": "OpenAI Codex (ChatGPT 订阅 OAuth)",
+      "group": "OFFICIAL",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "modelsUrl": "https://chatgpt.com/backend-api/codex/models",
+      "apiKeyOptional": true,
+      "recommendedModels": [
+        "gpt-5.3-codex",
+        "gpt-5.2-codex",
+        "gpt-5.1-codex"
+      ]
+    },
+    {
+      "id": "xai_grok_oauth",
+      "name": "xAI Grok (订阅 OAuth)",
+      "group": "OFFICIAL",
+      "baseUrl": "https://cli-chat-proxy.grok.com/v1",
+      "modelsUrl": "https://cli-chat-proxy.grok.com/v1/models",
+      "apiKeyOptional": true,
+      "recommendedModels": [
+        "grok-4.20-0309-reasoning",
+        "grok-4.20-0309-non-reasoning"
+      ]
+    },
+    {
       "id": "zhipu",
       "name": "智谱 GLM",
       "group": "CHINA",

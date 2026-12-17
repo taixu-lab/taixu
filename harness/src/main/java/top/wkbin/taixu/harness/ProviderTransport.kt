@@ -17,6 +17,7 @@ import top.wkbin.taixu.core.network.NetworkSwitchedIOException
 import top.wkbin.taixu.harness.bot.TaskBudgetGuard
 import top.wkbin.taixu.harness.core.LlmApi
 import top.wkbin.taixu.harness.diagnostics.withRequestDiagnostics
+import top.wkbin.taixu.harness.oauth.ProviderOAuthManager
 
 /** Request policy shared by every wire API; independent of persisted model selection. */
 internal class ProviderTransport(
@@ -24,6 +25,7 @@ internal class ProviderTransport(
     json: Json,
     private val budgetGuard: TaskBudgetGuard? = null,
     private val callTracker: InFlightLlmCallTracker? = null,
+    private val oauthManager: ProviderOAuthManager? = null,
     private val adapters: (OkHttpClient) -> LlmApiRegistry = { LlmApiRegistry.builtIn(it, json) },
 ) {
     private val keys = ApiKeyScheduler()
@@ -49,11 +51,13 @@ internal class ProviderTransport(
         sessionKey: String? = null,
     ): ChatResult {
         val transcript = sanitizeApiTranscript(messages)
-        suspend fun sendOnce(): ChatResult = budgeted(sessionKey, model, httpClient) { capped, client ->
-            val apis = if (client === httpClient) ordinaryApis else adapters(client)
-            request(capped, sessionKey) { selected ->
-                val effective = withResponsesPromptCacheKey(selected, sessionKey)
-                apis.forModel(effective).chat(effective, transcript)
+        suspend fun sendOnce(): ChatResult = executeWithOAuthRetry(model, canRetryOn401 = { true }) { authorizedModel ->
+            budgeted(sessionKey, authorizedModel, httpClient) { capped, client ->
+                val apis = if (client === httpClient) ordinaryApis else adapters(client)
+                request(capped, sessionKey) { selected ->
+                    val effective = withResponsesPromptCacheKey(selected, sessionKey)
+                    apis.forModel(effective).chat(effective, transcript)
+                }
             }
         }
         val result = try {
@@ -94,12 +98,14 @@ internal class ProviderTransport(
             onDelta(chunk)
         }
         val transcript = sanitizeApiTranscript(messages)
-        suspend fun streamOnce(): ChatResult = budgeted(sessionKey, model, streamClient) { capped, managed ->
-            val client = if (onRequest == null) managed else managed.withRequestDiagnostics(onRequest)
-            val registry = if (client === streamClient) streamApis else adapters(client)
-            request(capped, sessionKey) { selected ->
-                val effective = withResponsesPromptCacheKey(selected, sessionKey)
-                registry.forModel(effective).chatStream(effective, transcript, timedReasoning, trackedToolProgress, timedDelta)
+        suspend fun streamOnce(): ChatResult = executeWithOAuthRetry(model, canRetryOn401 = { !emittedAny.get() }) { authorizedModel ->
+            budgeted(sessionKey, authorizedModel, streamClient) { capped, managed ->
+                val client = if (onRequest == null) managed else managed.withRequestDiagnostics(onRequest)
+                val registry = if (client === streamClient) streamApis else adapters(client)
+                request(capped, sessionKey) { selected ->
+                    val effective = withResponsesPromptCacheKey(selected, sessionKey)
+                    registry.forModel(effective).chatStream(effective, transcript, timedReasoning, trackedToolProgress, timedDelta)
+                }
             }
         }
         val result = try {
@@ -139,6 +145,32 @@ internal class ProviderTransport(
         // Preserve cancellation, instead of exposing a socket failure or retrying a stopped turn.
         currentCoroutineContext().ensureActive()
         throw failure
+    }
+
+    private suspend fun executeWithOAuthRetry(
+        model: ModelConfig,
+        canRetryOn401: () -> Boolean,
+        block: suspend (ModelConfig) -> ChatResult,
+    ): ChatResult {
+        val manager = oauthManager?.takeIf { it.isSubscriptionProvider(model) } ?: return block(model)
+        val prepared = manager.prepareAuthorizedModel(model, forceRefresh = false)
+        return try {
+            block(prepared)
+        } catch (firstError: Exception) {
+            currentCoroutineContext().ensureActive()
+            val isUnauthorized = firstError is LlmRateLimitException && firstError.message?.contains("401") == true
+            if (!isUnauthorized || !canRetryOn401()) throw firstError
+            val refreshed = manager.prepareAuthorizedModel(model, forceRefresh = true)
+            try {
+                block(refreshed)
+            } catch (secondError: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (secondError is LlmRateLimitException && secondError.message?.contains("401") == true) {
+                    throw IllegalStateException("订阅登录已失效，请重新登录服务商账户。", secondError)
+                }
+                throw secondError
+            }
+        }
     }
 
     private fun withResponsesPromptCacheKey(model: ModelConfig, sessionKey: String?): ModelConfig =
