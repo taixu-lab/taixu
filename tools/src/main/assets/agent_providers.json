@@ -33,13 +33,27 @@
     },
     {
       "id": "gemini",
-      "name": "Google Gemini",
+      "name": "Google Gemini (OpenAI 兼容)",
       "group": "OFFICIAL",
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
       "modelsUrl": "https://generativelanguage.googleapis.com/v1beta/openai/models",
       "recommendedModels": [
         "gemini-3-pro",
         "gemini-3-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash"
+      ]
+    },
+    {
+      "id": "gemini_native",
+      "name": "Google Gemini 原生 (AI Studio)",
+      "group": "OFFICIAL",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "modelsUrl": "https://generativelanguage.googleapis.com/v1beta/models",
+      "protocol": "GEMINI",
+      "recommendedModels": [
+        "gemini-3-pro-preview",
+        "gemini-3-flash-preview",
         "gemini-2.5-pro",
         "gemini-2.5-flash"
       ]

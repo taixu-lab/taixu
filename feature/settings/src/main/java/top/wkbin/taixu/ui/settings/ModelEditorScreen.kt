@@ -453,7 +453,7 @@ internal fun ModelEditorContent(
                     ProviderGroup.AGGREGATOR -> "聚合"
                     ProviderGroup.LOCAL -> "本地"
                     ProviderGroup.CUSTOM -> "自定义"
-                } + " · " + if (provider.protocol == ProviderProtocol.ANTHROPIC) "Claude Messages API" else "OpenAI 兼容 API",
+                } + " · " + when (provider.protocol) { ProviderProtocol.ANTHROPIC -> "Claude Messages API"; ProviderProtocol.GEMINI -> "Gemini 原生 API"; else -> "OpenAI 兼容 API" },
                 onClick = { showProviderPicker = true },
             )
         }
@@ -487,11 +487,7 @@ internal fun ModelEditorContent(
                         labelText = "Base URL",
                         placeholder = {
                             Text(
-                                if (provider.protocol == ProviderProtocol.ANTHROPIC) {
-                                    "https://api.anthropic.com/v1 或中转站地址"
-                                } else {
-                                    "https://api.openai.com/v1"
-                                }
+                                when (provider.protocol) { ProviderProtocol.ANTHROPIC -> "https://api.anthropic.com/v1 或中转站地址"; ProviderProtocol.GEMINI -> "https://generativelanguage.googleapis.com/v1beta"; else -> "https://api.openai.com/v1" }
                             )
                         },
                         isError = url.isNotBlank() && !urlValid,

@@ -25,12 +25,16 @@ class AgentModelConnectionTester(private val http: OkHttpClient, private val ext
         }
         val cleanBaseUrl = ProviderEndpointPolicy.normalizeUrl(baseUrl)
         require(cleanBaseUrl.isNotBlank() && ProviderEndpointPolicy.isSafeBaseUrl(cleanBaseUrl)) { "Base URL 不安全或为空" }
-        val isAnthropic = protocol == ProviderProtocol.ANTHROPIC ||
+        val isGemini = protocol == ProviderProtocol.GEMINI ||
+            (cleanBaseUrl.contains("generativelanguage.googleapis.com") && !cleanBaseUrl.contains("/openai"))
+        val isAnthropic = !isGemini && (protocol == ProviderProtocol.ANTHROPIC ||
             cleanBaseUrl.trimEnd('/').contains("api.anthropic.com") ||
             providerName?.contains("anthropic", ignoreCase = true) == true ||
-            providerName?.contains("claude", ignoreCase = true) == true
+            providerName?.contains("claude", ignoreCase = true) == true)
         if (model.isBlank()) {
-            testModelCatalog(cleanBaseUrl, apiKey, isAnthropic)
+            testModelCatalog(cleanBaseUrl, apiKey, isAnthropic, isGemini)
+        } else if (isGemini) {
+            testGemini(cleanBaseUrl, model, apiKey)
         } else if (isAnthropic) {
             testAnthropic(cleanBaseUrl, model, apiKey)
         } else if (useResponsesApi) {
@@ -40,10 +44,12 @@ class AgentModelConnectionTester(private val http: OkHttpClient, private val ext
         }
     }
 
-    private fun testModelCatalog(baseUrl: String, apiKey: String?, isAnthropic: Boolean) {
+    private fun testModelCatalog(baseUrl: String, apiKey: String?, isAnthropic: Boolean, isGemini: Boolean) {
         val request = Request.Builder().url("${baseUrl.trimEnd('/')}/models")
             .apply {
-                if (isAnthropic) {
+                if (isGemini) {
+                    if (!apiKey.isNullOrBlank()) header("x-goog-api-key", apiKey)
+                } else if (isAnthropic) {
                     header("anthropic-version", "2023-06-01")
                     if (!apiKey.isNullOrBlank()) header("x-api-key", apiKey)
                 } else if (!apiKey.isNullOrBlank()) {
@@ -90,6 +96,19 @@ class AgentModelConnectionTester(private val http: OkHttpClient, private val ext
             .header("Content-Type", "application/json")
             .header("anthropic-version", "2023-06-01")
             .apply { if (!apiKey.isNullOrBlank()) header("x-api-key", apiKey) }
+            .post(body.toRequestBody("application/json".toMediaType())).build()
+        http.newCall(request.withOpenCodeSessionHeaders()).execute().use { response ->
+            val text = response.body.string()
+            check(response.isSuccessful) { "连接失败 HTTP ${response.code}：${text.safeTake(240)}" }
+        }
+    }
+
+    private fun testGemini(baseUrl: String, model: String, apiKey: String?) {
+        val normalized = model.trim().removePrefix("models/")
+        val body = """{"contents":[{"role":"user","parts":[{"text":"Reply with OK"}]}],"generationConfig":{"maxOutputTokens":8}}"""
+        val request = Request.Builder().url("${baseUrl.trimEnd('/')}/models/$normalized:generateContent")
+            .header("Content-Type", "application/json")
+            .apply { if (!apiKey.isNullOrBlank()) header("x-goog-api-key", apiKey) }
             .post(body.toRequestBody("application/json".toMediaType())).build()
         http.newCall(request.withOpenCodeSessionHeaders()).execute().use { response ->
             val text = response.body.string()

@@ -85,6 +85,7 @@ data class ModelConfig(
         get() = when {
             responseApiEnabled -> LlmApi.OPENAI_RESPONSES
             protocol == ApiProtocol.ANTHROPIC -> LlmApi.ANTHROPIC_MESSAGES
+            protocol == ApiProtocol.GEMINI -> LlmApi.GEMINI_GENERATE_CONTENT
             else -> LlmApi.OPENAI_COMPLETIONS
         }
 
@@ -111,8 +112,8 @@ data class ModelConfig(
         get() = ModelDescriptor(model, provider, api, capabilities)
 }
 
-/** LLM 接入协议：绝大多数厂商提供 OpenAI 兼容端点；Anthropic Claude 需要专用适配。 */
-enum class ApiProtocol { OPENAI, ANTHROPIC }
+/** LLM 接入协议：OpenAI 兼容、Anthropic Messages API 或 Google Gemini 原生 GenerateContent API。 */
+enum class ApiProtocol { OPENAI, ANTHROPIC, GEMINI }
 
 /** 工具调用模式：NATIVE = 标准函数调用；JSON_TEXT = 文本 JSON 标记；DISABLED = 禁用。 */
 enum class ToolCallMode { NATIVE, JSON_TEXT, DISABLED }

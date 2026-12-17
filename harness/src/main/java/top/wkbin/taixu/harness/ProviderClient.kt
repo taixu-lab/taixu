@@ -611,19 +611,9 @@ class ProviderClient internal constructor(
                 .toList()
         }
 
-        /** Anthropic 协议自动识别：官方域名或厂商名含 anthropic/claude。 */
-        fun inferProtocol(baseUrl: String, provider: String): ApiProtocol {
-            val host = runCatching { URI(baseUrl.trim()).host?.lowercase() }.getOrNull().orEmpty()
-            val providerLower = provider.lowercase()
-            return if (host == "api.anthropic.com" ||
-                providerLower.contains("anthropic") ||
-                providerLower.contains("claude")
-            ) {
-                ApiProtocol.ANTHROPIC
-            } else {
-                ApiProtocol.OPENAI
-            }
-        }
+        /** 根据 Base URL 与厂商标识自动识别协议（Anthropic / Gemini 原生 / OpenAI 兼容）。 */
+        fun inferProtocol(baseUrl: String, provider: String): ApiProtocol =
+            ProtocolInference.inferApiProtocol(baseUrl, provider)
         /**
          * 检测响应体是否不像 JSON —— 用于在 [formatHttpErrorMessage] /
          * ChatApi / AnthropicApi 的解析前短路，避免把 HTML / 纯文本 /
