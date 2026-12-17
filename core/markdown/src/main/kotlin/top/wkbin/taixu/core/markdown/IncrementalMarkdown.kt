@@ -9,6 +9,7 @@ class IncrementalMarkdown<B>(private val parse: (String) -> List<B>) {
     private val tail = StringBuilder()
     private val line = StringBuilder()
     private var fenced = false
+    private var mathFence: String? = null
     private var afterCr = false
     var scannedChars: Long = 0
         private set
@@ -40,7 +41,16 @@ class IncrementalMarkdown<B>(private val parse: (String) -> List<B>) {
         val completeLine = line.toString()
         line.clear()
         if (completeLine.trimStart().startsWith("```")) fenced = !fenced
-        if (completeLine.isBlank() && !fenced) {
+        if (!fenced) {
+            val trimmed = completeLine.trim()
+            when {
+                mathFence == null && trimmed == "$$" -> mathFence = "$$"
+                mathFence == "$$" && trimmed == "$$" -> mathFence = null
+                mathFence == null && trimmed == "\\[" -> mathFence = "\\["
+                mathFence == "\\[" && trimmed == "\\]" -> mathFence = null
+            }
+        }
+        if (completeLine.isBlank() && !fenced && mathFence == null) {
             committed = committed + parse(tail.toString())
             tail.clear()
         }
@@ -53,6 +63,7 @@ class IncrementalMarkdown<B>(private val parse: (String) -> List<B>) {
         tail.clear()
         line.clear()
         fenced = false
+        mathFence = null
         afterCr = false
     }
 }
