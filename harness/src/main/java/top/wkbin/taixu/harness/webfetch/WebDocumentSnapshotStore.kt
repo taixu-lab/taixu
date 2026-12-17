@@ -13,6 +13,7 @@ internal data class WebDocumentSnapshot(
     val text: String,
     val sourceTruncated: Boolean,
     val fetchedAtMs: Long,
+    val lastAccessedAtMs: Long = fetchedAtMs,
 )
 
 internal data class WebDocumentPage(
@@ -37,6 +38,8 @@ class WebDocumentSnapshotStore(
     private val maxDocsPerSession: Int = MAX_DOCS_PER_SESSION,
     private val maxCharsPerDoc: Int = MAX_CHARS_PER_DOC,
     private val maxTotalCharsPerSession: Int = MAX_TOTAL_CHARS_PER_SESSION,
+    private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private val sessions = object : LinkedHashMap<String, LinkedHashMap<String, WebDocumentSnapshot>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LinkedHashMap<String, WebDocumentSnapshot>>): Boolean =
@@ -52,7 +55,7 @@ class WebDocumentSnapshotStore(
         format: String,
         rawText: String,
         sourceTruncated: Boolean,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = this.nowMs(),
     ): WebDocumentSnapshot {
         val clipped = if (rawText.length > maxCharsPerDoc) rawText.substring(0, maxCharsPerDoc) else rawText
         val truncated = sourceTruncated || rawText.length > maxCharsPerDoc
@@ -84,8 +87,15 @@ class WebDocumentSnapshotStore(
         maxChars: Int,
     ): WebDocumentPage? {
         val key = sessionId.ifBlank { DEFAULT_SESSION_KEY }
+        val now = nowMs()
         val snapshot = synchronized(sessions) {
-            sessions[key]?.get(documentId)
+            val bucket = sessions[key] ?: return@synchronized null
+            val existing = bucket[documentId] ?: return@synchronized null
+            if (ttlMs > 0L && now - existing.lastAccessedAtMs > ttlMs) {
+                bucket.remove(documentId)
+                return@synchronized null
+            }
+            existing.copy(lastAccessedAtMs = now).also { bucket[documentId] = it }
         } ?: return null
         val total = snapshot.text.length
         val start = offsetChars.coerceIn(0, total)
@@ -129,6 +139,7 @@ class WebDocumentSnapshotStore(
         const val MAX_DOCS_PER_SESSION = 4
         const val MAX_CHARS_PER_DOC = 200_000
         const val MAX_TOTAL_CHARS_PER_SESSION = 600_000
+        const val DEFAULT_TTL_MS = 120_000L
         const val ERROR_WEB_DOCUMENT_EXPIRED = "WEB_DOCUMENT_EXPIRED"
     }
 }

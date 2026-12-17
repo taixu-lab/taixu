@@ -126,8 +126,14 @@ internal class HostCapabilityActions(
             return rejected(HostFailure.USAGE, "设置值不超过 $MAX_SETTING_VALUE_CHARS 字符且不含 NUL")
         }
         val target = "settings.$ns.$safeKey"
-        val hasShell = privilegeManager.getPrivilegeInfo().let { it.modeActive && (it.shizukuAvailable || it.rootAvailable) }
-        val before = if (hasShell) readSettingShell(ns, safeKey) else null
+        val hasShell = privilegeManager.getPrivilegeInfo().let {
+            it.mode != top.wkbin.taixu.core.model.ExecutionMode.PROOT && it.modeActive && (it.shizukuAvailable || it.rootAvailable)
+        }
+        val before = when {
+            hasShell -> readSettingShell(ns, safeKey)
+            ns == "system" -> privilegeManager.readSystemSetting(safeKey)
+            else -> null
+        }
         // system 命名空间优先走 ContentResolver（需 WRITE_SETTINGS，免 shell 转义）；
         // secure/global 第三方应用拿不到写权限，只能走特权 shell。
         val wroteViaApi = ns == "system" && privilegeManager.writeSystemSetting(safeKey, value)
@@ -136,11 +142,11 @@ internal class HostCapabilityActions(
             val result = privilegeManager.executeShellCommand("settings put $ns $safeKey ${shellQuote(value)}")
             if (!result.success) return shellFailure(result)
         }
-        if (!hasShell) {
-            val report = StateVerification.verify(target, before = null, expected = value, after = value)
-            return Outcome.Ok(report.formatForAgent())
+        val report = if (!hasShell) {
+            StateVerification.pollReadback(target, before, value) { privilegeManager.readSystemSetting(safeKey) }
+        } else {
+            StateVerification.pollReadback(target, before, value) { readSettingShell(ns, safeKey) }
         }
-        val report = StateVerification.pollReadback(target, before, value) { readSettingShell(ns, safeKey) }
         return if (report.verified) Outcome.Ok(report.formatForAgent())
         else rejected(HostFailure.STATE_UNCONFIRMED, report.formatForAgent())
     }
@@ -149,7 +155,9 @@ internal class HostCapabilityActions(
         privilegeManager.executeShellCommand("settings get $ns $safeKey").takeIf { it.success }?.stdout
 
     private suspend fun readAppStateShell(pkg: String): String? {
-        val disabled = privilegeManager.executeShellCommand("pm list packages -d $pkg")
+        val installed = privilegeManager.executeShellCommand("pm list packages ${shellQuote(pkg)}")
+        if (!installed.success || installed.stdout.lineSequence().none { it.trim() == "package:$pkg" }) return null
+        val disabled = privilegeManager.executeShellCommand("pm list packages -d ${shellQuote(pkg)}")
         if (!disabled.success) return null
         return if (disabled.stdout.lineSequence().any { it.trim() == "package:$pkg" }) "disabled" else "enabled"
     }

@@ -71,8 +71,7 @@ class ApprovalPolicyEngine(
         if (tool == HarnessTool.READ || tool == HarnessTool.MEMORY || tool == HarnessTool.PLAN ||
             tool == HarnessTool.SCRATCHPAD || tool == HarnessTool.HISTORY_SEARCH || tool == HarnessTool.HISTORY_READ ||
             tool == HarnessTool.LOAD_RULE || tool == HarnessTool.LOAD_SKILL || tool == HarnessTool.COMPRESS ||
-            tool == HarnessTool.ASK_USER || tool == HarnessTool.RENDER_SURFACE || tool == HarnessTool.SEARCH_WEB ||
-            tool == HarnessTool.FETCH_URL
+            tool == HarnessTool.ASK_USER || tool == HarnessTool.RENDER_SURFACE || tool == HarnessTool.SEARCH_WEB
         ) {
             return ApprovalDecision(false)
         }
@@ -155,7 +154,12 @@ class ApprovalPolicyEngine(
     ): String? = when (tool) {
         HarnessTool.READ, HarnessTool.MEMORY, HarnessTool.PLAN, HarnessTool.SCRATCHPAD,
         HarnessTool.HISTORY_SEARCH, HarnessTool.HISTORY_READ, HarnessTool.LOAD_RULE,
-        HarnessTool.LOAD_SKILL, HarnessTool.COMPRESS, HarnessTool.ASK_USER, HarnessTool.SEARCH_WEB, HarnessTool.FETCH_URL -> null
+        HarnessTool.LOAD_SKILL, HarnessTool.COMPRESS, HarnessTool.ASK_USER, HarnessTool.SEARCH_WEB -> null
+        HarnessTool.FETCH_URL -> {
+            val hasUrl = args["url"]?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.content?.isNotBlank() == true
+            val hasDocId = args["document_id"]?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.content?.isNotBlank() == true
+            if (!hasUrl && hasDocId) null else "fetch_url 会访问外部网络，只读规划模式下不可用。"
+        }
         HarnessTool.BASE -> if (ShellApprovalEvaluator.isReadOnlyCommand(args["command"]?.jsonPrimitive?.content.orEmpty())) {
             null
         } else {

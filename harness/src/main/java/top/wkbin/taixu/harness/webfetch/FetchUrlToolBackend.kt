@@ -2,13 +2,14 @@ package top.wkbin.taixu.harness.webfetch
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.URI
+import java.net.Proxy
 import java.nio.charset.Charset
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import top.wkbin.taixu.harness.JsonArgs
@@ -31,11 +32,15 @@ data class FetchUrlToolRequest(
 class FetchUrlToolBackend(
     httpClient: OkHttpClient,
     private val store: WebDocumentSnapshotStore,
+    dns: Dns = Dns.SYSTEM,
+    private val allowPrivateForTest: Boolean = false,
 ) : ToolBackend<FetchUrlToolRequest, Pair<Boolean, String>> {
 
     private val client = httpClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .proxy(Proxy.NO_PROXY)
+        .dns(WebFetchNetworkGuard.SafePublicDns(dns, allowPrivateForTest))
         .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .connectTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -71,14 +76,17 @@ class FetchUrlToolBackend(
         return try {
             val fetched = fetchWithRedirects(url)
             val contentTypeLower = fetched.contentType.lowercase()
-            val isHtml = contentTypeLower.contains("html") || looksLikeHtml(fetched.body)
-            val title = if (isHtml) HtmlTextExtractor.extractTitle(fetched.body) else ""
-            val extracted = when {
-                format == "raw" -> fetched.body
-                isHtml && format == "text" -> HtmlTextExtractor.toPlainText(fetched.body)
-                isHtml -> HtmlTextExtractor.toMarkdown(fetched.body)
-                else -> fetched.body
-            }.ifBlank { "[页面正文为空]" }
+            val (title, extracted) = withContext(Dispatchers.Default) {
+                val isHtml = contentTypeLower.contains("html") || looksLikeHtml(fetched.body)
+                val parsedTitle = if (isHtml) HtmlTextExtractor.extractTitle(fetched.body) else ""
+                val parsedBody = when {
+                    format == "raw" -> fetched.body
+                    isHtml && format == "text" -> HtmlTextExtractor.toPlainText(fetched.body)
+                    isHtml -> HtmlTextExtractor.toMarkdown(fetched.body)
+                    else -> fetched.body
+                }.ifBlank { "[页面正文为空]" }
+                parsedTitle to parsedBody
+            }
 
             val snapshot = store.save(
                 sessionId = request.sessionId,
@@ -110,12 +118,11 @@ class FetchUrlToolBackend(
     )
 
     private suspend fun fetchWithRedirects(initialUrl: String): FetchedPayload = withContext(Dispatchers.IO) {
-        var currentUrl = initialUrl
+        var currentUrl = WebFetchNetworkGuard.parseAndValidateHttpUrl(initialUrl, allowPrivateForTest)
         var redirects = 0
         while (true) {
-            val validated = validateTargetUrl(currentUrl)
             val req = Request.Builder()
-                .url(validated)
+                .url(currentUrl)
                 .header("Accept", "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
                 .header("User-Agent", USER_AGENT)
                 .get()
@@ -127,7 +134,7 @@ class FetchUrlToolBackend(
                     if (++redirects > MAX_REDIRECTS) {
                         throw IOException("重定向次数超过上限 ($MAX_REDIRECTS)")
                     }
-                    currentUrl = URI(validated).resolve(location).toString()
+                    currentUrl = WebFetchNetworkGuard.resolveRedirect(currentUrl, location, allowPrivateForTest)
                     return@use null
                 }
                 if (!response.isSuccessful) {
@@ -137,7 +144,7 @@ class FetchUrlToolBackend(
                 val charset = response.body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
                 val (bytes, truncated) = readBoundedBytes(response.body.byteStream(), MAX_BODY_BYTES)
                 return@withContext FetchedPayload(
-                    finalUrl = validated,
+                    finalUrl = currentUrl.toString(),
                     contentType = contentType,
                     body = bytes.toString(charset.safeTextCharset()),
                     bodyTruncated = truncated,
@@ -176,25 +183,9 @@ class FetchUrlToolBackend(
         private const val USER_AGENT = "TaiXu-Fetch/1.0 (+https://github.com/wkbin/LinuxAIRuntime)"
         private val SUPPORTED_FORMATS = setOf("markdown", "text", "raw")
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-        private val BLOCKED_METADATA_HOSTS = setOf(
-            "169.254.169.254",
-            "metadata.google.internal",
-            "169.254.170.2",
-            "100.100.100.200",
-            "fd00:ec2::254",
-        )
 
-        internal fun validateTargetUrl(rawUrl: String): String {
-            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull()
-                ?: throw IllegalArgumentException("无法解析的 URL")
-            val scheme = uri.scheme?.lowercase()
-            require(scheme == "http" || scheme == "https") { "仅支持 http/https URL" }
-            require(uri.rawUserInfo == null) { "URL 不允许包含嵌入凭据" }
-            val host = uri.host?.lowercase()?.trimEnd('.')?.trim('[', ']')
-                ?: throw IllegalArgumentException("URL 缺少主机名")
-            require(host !in BLOCKED_METADATA_HOSTS) { "禁止访问云元数据地址：$host" }
-            return uri.toASCIIString()
-        }
+        internal fun validateTargetUrl(rawUrl: String): String =
+            WebFetchNetworkGuard.parseAndValidateHttpUrl(rawUrl).toString()
 
         private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): Pair<ByteArray, Boolean> {
             val buffer = ByteArray(8192)

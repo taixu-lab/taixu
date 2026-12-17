@@ -84,7 +84,7 @@ object StateVerification {
 
     internal fun normalizeSettingValue(raw: String?): String? {
         val trimmed = raw?.trim() ?: return null
-        return if (trimmed.isEmpty() || trimmed == "null") null else trimmed
+        return if (trimmed == "null") null else trimmed
     }
 
     private const val DEFAULT_READBACK_ATTEMPTS = 3

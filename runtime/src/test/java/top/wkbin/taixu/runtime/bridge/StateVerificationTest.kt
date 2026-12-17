@@ -69,4 +69,17 @@ class StateVerificationTest {
         assertTrue(report.verified)
         assertTrue(report.changed)
     }
+
+    @Test
+    fun `verify preserves empty string so clearing a setting value confirms cleanly`() {
+        val report = StateVerification.verify(
+            target = "settings.global.captive_portal_http_url",
+            before = "http://example.com",
+            expected = "",
+            after = "",
+        )
+        assertTrue(report.verified)
+        assertTrue(report.changed)
+        assertEquals("", report.after)
+    }
 }

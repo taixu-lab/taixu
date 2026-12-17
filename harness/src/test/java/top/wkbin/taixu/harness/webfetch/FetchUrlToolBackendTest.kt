@@ -1,9 +1,11 @@
 package top.wkbin.taixu.harness.webfetch
 
+import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -29,7 +31,7 @@ class FetchUrlToolBackendTest {
                     ),
             )
             val store = WebDocumentSnapshotStore()
-            val backend = FetchUrlToolBackend(OkHttpClient(), store)
+            val backend = FetchUrlToolBackend(OkHttpClient(), store, allowPrivateForTest = true)
             val url = server.url("/docs").toString()
 
             val page1 = backend.execute(
@@ -74,7 +76,7 @@ class FetchUrlToolBackendTest {
         MockWebServer().use { server ->
             server.start()
             val store = WebDocumentSnapshotStore(maxDocsPerSession = 2)
-            val backend = FetchUrlToolBackend(OkHttpClient(), store)
+            val backend = FetchUrlToolBackend(OkHttpClient(), store, allowPrivateForTest = true)
             repeat(3) { idx ->
                 server.enqueue(MockResponse().setHeader("Content-Type", "text/plain").setBody("doc-$idx"))
             }
@@ -102,7 +104,7 @@ class FetchUrlToolBackendTest {
                     .setHeader("Content-Type", "text/plain")
                     .setBody(String(bigPayload, StandardCharsets.US_ASCII)),
             )
-            val backend = FetchUrlToolBackend(OkHttpClient(), WebDocumentSnapshotStore())
+            val backend = FetchUrlToolBackend(OkHttpClient(), WebDocumentSnapshotStore(), allowPrivateForTest = true)
             val res = backend.execute(FetchUrlToolRequest(buildJsonObject { put("url", server.url("/big").toString()) }, "s1"))
             assertTrue(res.first)
             assertTrue(res.second.contains("source_truncated: true"))
@@ -116,7 +118,7 @@ class FetchUrlToolBackendTest {
             repeat(6) {
                 server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/loop"))
             }
-            val backend = FetchUrlToolBackend(OkHttpClient(), WebDocumentSnapshotStore())
+            val backend = FetchUrlToolBackend(OkHttpClient(), WebDocumentSnapshotStore(), allowPrivateForTest = true)
             val loopRes = backend.execute(FetchUrlToolRequest(buildJsonObject { put("url", server.url("/loop").toString()) }, "s1"))
             assertFalse(loopRes.first)
             assertTrue(loopRes.second.contains("重定向次数超过上限"))
@@ -126,5 +128,42 @@ class FetchUrlToolBackendTest {
             assertFalse(ssrfRedirect.first)
             assertTrue(ssrfRedirect.second.contains("169.254.169.254"))
         }
+    }
+
+    @Test
+    fun `blocks localhost private networks encoded IPs IPv4-mapped IPv6 and DNS rebinding`() = runBlocking {
+        val rebindingDns = Dns { listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))) }
+        val backend = FetchUrlToolBackend(OkHttpClient(), WebDocumentSnapshotStore(), dns = rebindingDns)
+        val blockedUrls = listOf(
+            "http://127.0.0.1:7980/api/health",
+            "http://localhost:8901/health",
+            "http://[::1]:8080/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://2852039166/",
+            "http://0xa9fea9fe/",
+            "http://[fd00:ec2::254]/",
+            "http://evil-rebind.example.com/",
+        )
+        blockedUrls.forEach { target ->
+            val res = backend.execute(FetchUrlToolRequest(buildJsonObject { put("url", target) }, "s1"))
+            assertFalse("Expected $target to be blocked", res.first)
+        }
+    }
+
+    @Test
+    fun `expires snapshot after 2 minute sliding TTL`() {
+        var clock = 1_000L
+        val store = WebDocumentSnapshotStore(ttlMs = 120_000L, nowMs = { clock })
+        val snap = store.save("s1", "https://example.com", "https://example.com", "", "text/plain", "raw", "hello world", false)
+        clock = 61_000L
+        assertNotNull(store.readPage("s1", snap.documentId, 0, 100))
+        clock = 181_001L
+        assertEquals(null, store.readPage("s1", snap.documentId, 0, 100))
     }
 }
