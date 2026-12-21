@@ -38,8 +38,11 @@ internal class AnthropicApi(
     private val json: Json,
 ) : LlmApiAdapter {
     override val api = LlmApi.ANTHROPIC_MESSAGES
-    @OptIn(InternalCoroutinesApi::class)
     override suspend fun chat(model: ModelConfig, messages: List<ApiMessage>): ChatResult =
+        AnthropicThinkingRecovery.executeWithRecovery(messages, model) { effective -> chatOnce(model, effective) }
+
+    @OptIn(InternalCoroutinesApi::class)
+    private suspend fun chatOnce(model: ModelConfig, messages: List<ApiMessage>): ChatResult =
         withContext(Dispatchers.IO) {
             val call = okHttpClient.newCall(buildRequest(model, messages, stream = false))
             // 与流式路径一致：取消时立即关闭 socket，避免"停止"后阻塞到读超时
@@ -65,6 +68,16 @@ internal class AnthropicApi(
 
     /** pause_turn 原样回放 assistant 消息续流，各段增量顺序上屏，用量累加。 */
     override suspend fun chatStream(
+        model: ModelConfig,
+        messages: List<ApiMessage>,
+        onReasoning: (String) -> Unit,
+        onToolProgress: (ToolCallStreamProgress) -> Unit,
+        onDelta: (String) -> Unit,
+    ): ChatResult = AnthropicThinkingRecovery.executeWithRecovery(messages, model) { effective ->
+        streamLoop(model, effective, onReasoning, onToolProgress, onDelta)
+    }
+
+    private suspend fun streamLoop(
         model: ModelConfig,
         messages: List<ApiMessage>,
         onReasoning: (String) -> Unit,
@@ -442,11 +455,14 @@ internal class AnthropicApi(
     private fun httpError(code: Int, body: String): Exception {
         val detail = extractError(body)
         val message = "Claude 请求失败 HTTP $code：$detail"
-        return when (ProviderClient.contextOverflowException(code, body)) {
+        val resolved = when (ProviderClient.contextOverflowException(code, body)) {
             is LlmContextOverflowException -> LlmContextOverflowException(message)
             is LlmInvalidOutputTokensException -> LlmInvalidOutputTokensException(message)
             else -> IllegalStateException(message)
         }
+        return if (AnthropicThinkingRecovery.isStaleThinkingError(code, body)) {
+            AnthropicThinkingRecovery.StaleThinkingSignatureException(resolved)
+        } else resolved
     }
 
     private fun extractError(body: String): String {

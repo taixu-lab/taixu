@@ -14,6 +14,7 @@ sealed interface TurnProviderOutcome {
         val usedModel: ModelConfig? = null,
     ) : TurnProviderOutcome
     data class Failed(val message: String) : TurnProviderOutcome
+    data class SteerInterrupted(val keptText: String) : TurnProviderOutcome
 }
 
 /**
@@ -37,30 +38,71 @@ class TurnRunner(
         remainingRounds: Int = Int.MAX_VALUE,
         lifecycle: TurnLifecycle<NormalizedProviderResponse>? = null,
         sessionId: String? = null,
-    ): TurnOutcome = kotlinx.coroutines.withContext(sessionId?.let { TaskBudgetContext(it) } ?: kotlin.coroutines.EmptyCoroutineContext) { core.run(
-        callProvider = {
-            sessionId?.let { groupFreshness?.refresh(it) }
-            when (val provider = callProvider()) {
-                is TurnProviderOutcome.Failed -> ProviderTurnResult.Failed(provider.message)
-                is TurnProviderOutcome.Success -> {
-                    val actualToolsEnabled = provider.usedModel?.let {
-                        !it.pureChatMode && it.toolCallMode != ToolCallMode.DISABLED
-                    } ?: toolsEnabled
-                    ProviderTurnResult.Success(
-                        normalizer.normalize(provider.result, provider.streamText, actualToolsEnabled)
-                            .copy(usedModel = provider.usedModel),
-                    )
+        onLeakedToolCallRetry: (suspend (NormalizedProviderResponse, String) -> Unit)? = null,
+    ): TurnOutcome = kotlinx.coroutines.withContext(sessionId?.let { TaskBudgetContext(it) } ?: kotlin.coroutines.EmptyCoroutineContext) {
+        var retriedLeakedTool = false
+        var steerInterruptedOutcome: TurnOutcome? = null
+        val outcome = core.run(
+            callProvider = {
+                sessionId?.let { groupFreshness?.refresh(it) }
+                when (val provider = callProvider()) {
+                    is TurnProviderOutcome.Failed -> ProviderTurnResult.Failed(provider.message)
+                    is TurnProviderOutcome.SteerInterrupted -> {
+                        val pending = consumeFollowUps()
+                        steerInterruptedOutcome = if (remainingRounds <= 1) {
+                            TurnOutcome.RoundLimit(0, toolsHadSuccess = true)
+                        } else {
+                            TurnOutcome.Continue(0, toolsHadSuccess = true, followUpCount = pending)
+                        }
+                        ProviderTurnResult.Failed(STEER_INTERRUPT_SENTINEL)
+                    }
+                    is TurnProviderOutcome.Success -> {
+                        val actualToolsEnabled = provider.usedModel?.let {
+                            !it.pureChatMode && it.toolCallMode != ToolCallMode.DISABLED
+                        } ?: toolsEnabled
+                        var normalized = normalizer.normalize(provider.result, provider.streamText, actualToolsEnabled)
+                            .copy(usedModel = provider.usedModel)
+                        if (normalized.toolCalls.isEmpty() && normalized.hasLeakedToolCall && !retriedLeakedTool) {
+                            retriedLeakedTool = true
+                            onLeakedToolCallRetry?.invoke(normalized, LeakedToolCallDetector.retryPrompt(normalized.leakedToolName))
+                            when (val retry = callProvider()) {
+                                is TurnProviderOutcome.Failed -> return@run ProviderTurnResult.Failed(retry.message)
+                                is TurnProviderOutcome.SteerInterrupted -> {
+                                    val pending = consumeFollowUps()
+                                    steerInterruptedOutcome = if (remainingRounds <= 1) {
+                                        TurnOutcome.RoundLimit(0, toolsHadSuccess = true)
+                                    } else {
+                                        TurnOutcome.Continue(0, toolsHadSuccess = true, followUpCount = pending)
+                                    }
+                                    return@run ProviderTurnResult.Failed(STEER_INTERRUPT_SENTINEL)
+                                }
+                                is TurnProviderOutcome.Success -> {
+                                    val retryToolsEnabled = retry.usedModel?.let {
+                                        !it.pureChatMode && it.toolCallMode != ToolCallMode.DISABLED
+                                    } ?: toolsEnabled
+                                    normalized = normalizer.normalize(retry.result, retry.streamText, retryToolsEnabled)
+                                        .copy(usedModel = retry.usedModel)
+                                }
+                            }
+                        }
+                        ProviderTurnResult.Success(normalized)
+                    }
                 }
-            }
-        },
-        observeResponse = observeResponse,
-        persistAssistant = persistAssistant,
-        consumeFollowUps = {
-            consumeFollowUps() + (sessionId?.let { groupFreshness?.refresh(it, beforeCompletion = true) } ?: 0)
-        },
-        enforceToolLimit = { calls, response -> enforceToolLimit(calls, response.result) },
-        executeTools = { calls, response -> executeTools(calls, response.result) },
-        remainingRounds = remainingRounds,
-        lifecycle = lifecycle,
-    ) }
+            },
+            observeResponse = observeResponse,
+            persistAssistant = persistAssistant,
+            consumeFollowUps = {
+                consumeFollowUps() + (sessionId?.let { groupFreshness?.refresh(it, beforeCompletion = true) } ?: 0)
+            },
+            enforceToolLimit = { calls, response -> enforceToolLimit(calls, response.result) },
+            executeTools = { calls, response -> executeTools(calls, response.result) },
+            remainingRounds = remainingRounds,
+            lifecycle = lifecycle,
+        )
+        steerInterruptedOutcome ?: outcome
+    }
+
+    private companion object {
+        const val STEER_INTERRUPT_SENTINEL = "__taixu_steer_interrupted__"
+    }
 }

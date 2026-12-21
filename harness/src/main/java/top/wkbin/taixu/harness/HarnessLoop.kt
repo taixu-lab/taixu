@@ -59,7 +59,9 @@ import top.wkbin.taixu.harness.queue.PromptQueueManager
 import top.wkbin.taixu.harness.queue.QueuedPromptActions
 import top.wkbin.taixu.harness.recovery.RecoveryManager
 import top.wkbin.taixu.harness.recovery.RecoveryOutcome
+import top.wkbin.taixu.harness.session.HarnessCancelSupport
 import top.wkbin.taixu.harness.session.InteractiveSessionControl
+import top.wkbin.taixu.harness.session.SessionSteerHub
 import top.wkbin.taixu.harness.session.activateMessageVariantLeaf
 import top.wkbin.taixu.harness.session.PromptSubmission
 import top.wkbin.taixu.harness.session.QueuedInstructionRecorder
@@ -117,9 +119,10 @@ class HarnessLoop(
     private val executionEnvironments: SessionExecutionEnvironments? = null,
     private val approvalAuditor: ApprovalAuditRecorder? = null,
     private val feedbackService: MessageFeedbackService? = null,
-    private val backgroundSubagents: BackgroundSubagentRegistry? = null, private val modelGroupRepository: top.wkbin.taixu.core.database.repository.ModelGroupRepository? = null,
+    private val backgroundSubagents: BackgroundSubagentRegistry? = null, private val modelGroupRepository: top.wkbin.taixu.core.database.repository.ModelGroupRepository? = null, private val steerHub: SessionSteerHub? = null,
 ) : InteractiveSessionControl {
     private val loopScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val cancelSupport by lazy { HarnessCancelSupport(loopScope, sessionDao, providerClient, messageStore, messageProjector, operationCoordinator, agentTaskStateMachine, stateMirrors, logger, tombstonedSessions) }
     override val currentSessionId: StateFlow<String> get() = sessionTracker.currentSessionId
     private val sessionJobs = ConcurrentHashMap<String, Job>()
     private val sessionCancelEpochs = ConcurrentHashMap<String, AtomicLong>()
@@ -559,7 +562,7 @@ class HarnessLoop(
             override suspend fun hasNextRun(sessionId: String) = promptQueueManager.list(sessionId, PromptQueue.NEXT_RUN).isNotEmpty()
             override suspend fun record(sessionId: String, input: PendingMessage) { queuedInstructions.record(sessionId, input) }
             override suspend fun enqueue(sessionId: String, queue: PromptQueue, input: PendingMessage) =
-                promptQueueManager.enqueue(sessionId, queue, input)
+                promptQueueManager.enqueue(sessionId, queue, input).also { if (queue == PromptQueue.STEER) steerHub?.notifySteerArrived(sessionId) }
             override suspend fun start(sessionId: String, input: PendingMessage): Boolean = withContext(NonCancellable) {
                 val operationId = acceptUserInput(sessionId, input.text, input.imageUrls, input.taskId, claimTask = true)
                 val initiator = RunInitiator(input.initiatorKind, input.initiatorId).normalized()
@@ -1043,20 +1046,7 @@ class HarnessLoop(
                 }
             }
         } catch (_: CancellationException) {
-            // 保留取消来源供诊断；停止只收尾任务和工具状态，不追加聊天提示。
-            val userInitiated = cancellingSessions.isSet(sessId)
-            withContext(NonCancellable) {
-                repairDanglingToolCalls(sessId, interrupted = true)
-                taskId?.let { agentTaskStateMachine.markCancelled(it) }
-                operationCoordinator.finish(sessId, "aborted", details = "cancelled")
-            }
-            logger.logAgent(
-                sessId,
-                "Cancelled",
-                if (userInitiated) "本次运行被用户主动停止" else "本次运行被系统取消（非用户停止）",
-            )
-            logger.i("Harness loop cancelled for session $sessId")
-            stateMirrors.setRunState(sessId, SessionRunState.IDLE)
+            cancelSupport.settleCancellation(sessId, taskId, cancellingSessions.isSet(sessId), { repairDanglingToolCalls(sessId, interrupted = true) }, { isSessionBusy(sessId) })
         } catch (_: ApprovalPauseException) {
             taskId?.let { agentTaskStateMachine.markWaitingApproval(it) }
             stateMirrors.setRunState(sessId, SessionRunState.WAITING_APPROVAL)
@@ -1117,7 +1107,7 @@ class HarnessLoop(
         // 为"自主完成率 / 自恢复率 / 人工干预次数"等 2.0 目标指标提供 1.0 真实基线。
         val metrics = RunMetrics(startedAt = startedAt)
         try {
-            val result = runLoopRounds(sessId, startedAt, operationId, taskId, metrics)
+            val result = withContext(steerHub?.signalFor(sessId) ?: kotlin.coroutines.EmptyCoroutineContext) { runLoopRounds(sessId, startedAt, operationId, taskId, metrics) }
             metrics.finish(
                 when (result) {
                     RunResult.Completed -> "completed"
@@ -1258,11 +1248,16 @@ class HarnessLoop(
                     stateMirrors.setThinkingLive(sessId, false)
                 },
                 consumeFollowUps = {
-                    val taken = promptQueueManager.takeTextRoundInput(sessId)
+                    val taken = promptQueueManager.takeTextRoundInput(sessId); steerHub?.clearPending(sessId)
                     refreshPendingProjection(sessId)
                     taken.followUps.forEach { messageProjector.publishPersisted(sessId, it) }
                     taken.steering.forEach { agentEventLogger.log(sessId, "SteeringMessage", it.text); messageProjector.publishPersisted(sessId, it) }
                     metrics.followUpConsumed(taken.followUps.size); metrics.steeringInjected(taken.steering.size); taken.continuationCount
+                },
+                onLeakedToolCallRetry = { norm, prompt ->
+                    agentEventLogger.log(sessId, "LeakedToolCallRetry", "检测到未解析工具调用 ${norm.leakedToolName.orEmpty()}，注入纠偏提示并重试")
+                    promptQueueManager.enqueue(sessId, PromptQueue.STEER, PendingMessage(text = prompt))
+                    drainSteeringMessages(sessId)
                 },
                 enforceToolLimit = { allCalls, result ->
                     val effectiveCalls = toolRoundRunner.enforceToolRoundLimit(
@@ -1397,7 +1392,7 @@ class HarnessLoop(
     }
 
     private suspend fun drainSteeringMessages(sessId: String): Int {
-        val queued = promptQueueManager.consume(sessId, PromptQueue.STEER)
+        val queued = promptQueueManager.consume(sessId, PromptQueue.STEER); steerHub?.clearPending(sessId)
         refreshPendingProjection(sessId)
         queued.forEach { message ->
             agentEventLogger.log(sessId, "SteeringMessage", message.text)

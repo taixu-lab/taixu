@@ -15,6 +15,8 @@ import top.wkbin.taixu.core.database.HarnessSessionEntity
 import top.wkbin.taixu.core.datastore.TwinPhonePreferences
 import top.wkbin.taixu.harness.bot.TaskBudgetContext
 import top.wkbin.taixu.harness.compaction.CompactionManager
+import top.wkbin.taixu.harness.compaction.UsageCalibrationMeter
+import top.wkbin.taixu.harness.routing.ModelFailureClassifier
 import top.wkbin.taixu.harness.diagnostics.ContextGovernanceTrace
 import top.wkbin.taixu.harness.diagnostics.RequestDiagnosticsStore
 import top.wkbin.taixu.harness.effects.RetryPolicy
@@ -26,7 +28,9 @@ import top.wkbin.taixu.harness.projection.SessionStateMirrors
 import top.wkbin.taixu.harness.routing.ModelFailoverTracker
 import top.wkbin.taixu.harness.session.ApiContextAssembler
 import top.wkbin.taixu.harness.session.ProviderActivityContext
+import top.wkbin.taixu.harness.session.SessionSteerHub
 import top.wkbin.taixu.harness.session.SessionTreeStore
+import top.wkbin.taixu.harness.session.waitOrSteer
 import top.wkbin.taixu.harness.webfetch.WebDocumentSnapshotStore
 
 /** 模型能力选择、流式请求重试及助手回复持久化；不持有会话调度状态。 */
@@ -42,9 +46,9 @@ class HarnessProviderRunner(
     private val contextAssembler: ApiContextAssembler,
     private val compactionManager: CompactionManager,
     private val context: Context,
-    private val failoverTracker: ModelFailoverTracker = ModelFailoverTracker(), private val twinPhonePreferences: TwinPhonePreferences? = null, private val webDocumentStore: WebDocumentSnapshotStore? = null,
+    private val failoverTracker: ModelFailoverTracker = ModelFailoverTracker(), private val twinPhonePreferences: TwinPhonePreferences? = null, private val webDocumentStore: WebDocumentSnapshotStore? = null, private val usageCalibrationMeter: UsageCalibrationMeter? = null, private val steerHub: SessionSteerHub? = null,
 ) {
-    suspend fun clearDiagnostics(sessionId: String) { requestDiagnostics.removeSessionDurably(sessionId); toolMountResolver.clearSession(sessionId); webDocumentStore?.clearSession(sessionId) }
+    suspend fun clearDiagnostics(sessionId: String) { requestDiagnostics.removeSessionDurably(sessionId); toolMountResolver.clearSession(sessionId); webDocumentStore?.clearSession(sessionId); usageCalibrationMeter?.clearSession(sessionId); steerHub?.clearSession(sessionId) }
 
     /** 解析本轮有效模型：挂载用户 @ 过的 MCP 服务，并同步虚拟屏开关。 */
     suspend fun resolveEffectiveModel(sessId: String, model: ModelConfig): ModelConfig {
@@ -66,14 +70,8 @@ class HarnessProviderRunner(
         retryPolicy: RetryPolicy,
         metrics: RunMetrics,
     ): TurnProviderOutcome {
-        val streamText = StreamBuffer()
-        val streamReasoning = StreamBuffer(maxChars = ProviderClient.MAX_STREAM_REASONING_CHARS)
-        var streamed: ChatResult? = null
-        // 干净快照基线：每次网络重发前彻底清空本轮缓冲区并删除流式气泡，
-        // 避免半截字符/残缺 JSON 拼接到下一次重试的增量之后污染上下文。
-        fun resetStreamBaseline() {
-            streamText.clear(); streamReasoning.clear(); messageProjector.remove(sessId, assistantId)
-        }
+        val streamText = StreamBuffer(); val streamReasoning = StreamBuffer(maxChars = ProviderClient.MAX_STREAM_REASONING_CHARS); var streamed: ChatResult? = null
+        fun resetStreamBaseline() { streamText.clear(); streamReasoning.clear(); messageProjector.remove(sessId, assistantId) }
         suspend fun settleFailedStream() {
             stateMirrors.setThinkingLive(sessId, false); stateMirrors.setToolProgress(sessId, null)
             if (streamText.length > 0) {
@@ -133,43 +131,50 @@ class HarnessProviderRunner(
                     maxAttempts = maxAttempts,
                 )
                 streamed = withContext(ProviderActivityContext(stateMirrors.providerActivity, sessId)) {
-                    providerClient.chatStream(
-                        requestModel,
-                        requestMessages,
-                        onRequest = { protocol, body, bytes, secrets ->
-                            requestDiagnostics.record(sessId, operationId, round, ++requestAttempt, protocol, body, bytes, secrets, governance.report(bytes))
-                            stateMirrors.providerActivity.begin(sessId, operationId, requestAttempt)
-                        },
-                        onReasoning = { chunk ->
-                            withinStreamHandling {
-                                if (chunk.isNotEmpty()) stateMirrors.recordModelOutput(sessId, "thinking")
-                                streamReasoning.append(chunk)
-                                stateMirrors.setThinkingLive(sessId, true)
-                                stateMirrors.recordThinkingObserved(sessId)
-                                streamReasoning.publishIfDue(now(), ProviderClient.STREAM_PUBLISH_INTERVAL_MS)?.let {
-                                    messageProjector.streamReasoning(sessId, assistantId, assistantAt, it)
+                    runInterruptibleBySteer(steerHub, sessId) {
+                        providerClient.chatStream(
+                            requestModel,
+                            requestMessages,
+                            onRequest = { protocol, body, bytes, secrets ->
+                                requestDiagnostics.record(sessId, operationId, round, ++requestAttempt, protocol, body, bytes, secrets, governance.report(bytes))
+                                stateMirrors.providerActivity.begin(sessId, operationId, requestAttempt)
+                            },
+                            onReasoning = { chunk ->
+                                withinStreamHandling {
+                                    if (chunk.isNotEmpty()) stateMirrors.recordModelOutput(sessId, "thinking")
+                                    streamReasoning.append(chunk)
+                                    stateMirrors.setThinkingLive(sessId, true)
+                                    stateMirrors.recordThinkingObserved(sessId)
+                                    streamReasoning.publishIfDue(now(), ProviderClient.STREAM_PUBLISH_INTERVAL_MS)?.let {
+                                        messageProjector.streamReasoning(sessId, assistantId, assistantAt, it)
+                                    }
                                 }
-                            }
-                        },
-                        onToolProgress = { progress ->
+                            },
+                            onToolProgress = { progress ->
+                                withinStreamHandling {
+                                    stateMirrors.recordModelOutput(sessId, "tool_arguments")
+                                    stateMirrors.setThinkingLive(sessId, false)
+                                    stateMirrors.setStatus(sessId, progress.statusText())
+                                    stateMirrors.setToolProgress(sessId, progress)
+                                }
+                            },
+                            sessionKey = sessId,
+                        ) { chunk ->
                             withinStreamHandling {
-                                stateMirrors.recordModelOutput(sessId, "tool_arguments")
-                                stateMirrors.setThinkingLive(sessId, false)
-                                stateMirrors.setStatus(sessId, progress.statusText())
-                                stateMirrors.setToolProgress(sessId, progress)
-                            }
-                        },
-                        sessionKey = sessId,
-                    ) { chunk ->
-                        withinStreamHandling {
-                            if (chunk.isNotEmpty()) stateMirrors.recordModelOutput(sessId)
-                            stateMirrors.setStatus(sessId, "回复中")
-                            streamText.append(chunk)
-                            streamText.publishSnapshotIfDue(now(), ProviderClient.STREAM_PUBLISH_INTERVAL_MS)?.let {
-                                messageProjector.streamText(sessId, assistantId, assistantAt, it)
+                                if (chunk.isNotEmpty()) stateMirrors.recordModelOutput(sessId)
+                                stateMirrors.setStatus(sessId, "回复中")
+                                streamText.append(chunk)
+                                streamText.publishSnapshotIfDue(now(), ProviderClient.STREAM_PUBLISH_INTERVAL_MS)?.let {
+                                    messageProjector.streamText(sessId, assistantId, assistantAt, it)
+                                }
                             }
                         }
                     }
+                } ?: run {
+                    val kept = streamText.toString()
+                    settleFailedStream()
+                    agentEventLogger.log(sessId, "SteerInterrupted", "流式回复被新插话打断，保留 ${kept.length} 字符")
+                    return TurnProviderOutcome.SteerInterrupted(kept)
                 }
                 withinStreamHandling {
                     if (streamReasoning.length > 0) {
@@ -218,13 +223,14 @@ class HarnessProviderRunner(
                 metrics.streamRetry()
                 stateMirrors.setThinkingLive(sessId, false)
                 val waitSeconds = rateLimit.retryAfterSeconds ?: (netRetry * RETRY_BACKOFF_SEC).coerceAtMost(60L)
+                if (ModelFailureClassifier.shouldFastFailoverOnRateLimit(waitSeconds) && failover.hasNextCandidate() && switchFallbackOrFalse(rateLimit)) continue
                 stateMirrors.setStatus(sessId, "请求受限，${waitSeconds} 秒后自动重试（$netRetry/$maxNetworkRetries）")
                 agentEventLogger.log(sessId, "RateLimitRetry", "限流退避 ${waitSeconds}s，重试 $netRetry/$maxNetworkRetries", rateLimit)
                 resetStreamBaseline()
                 for (remaining in waitSeconds downTo 1L) {
                     currentCoroutineContext().ensureActive()
                     stateMirrors.setStatus(sessId, "请求受限，${remaining} 秒后自动重试（$netRetry/$maxNetworkRetries）")
-                    delay(1000L.milliseconds)
+                    if (waitOrSteer { delay(1000L.milliseconds); Unit } == null) return TurnProviderOutcome.SteerInterrupted("")
                 }
             } catch (outputLimit: LlmOutputLimitException) {
                 currentCoroutineContext().ensureActive()
@@ -428,9 +434,10 @@ class HarnessProviderRunner(
                 return TurnProviderOutcome.Failed(friendly(throwable))
             }
         }
-        failover.markSuccess()
-        // 仅在本轮请求真正成功后记录估算值，与 HarnessLoop 里 recordUsage 的计量轮次对齐
-        metrics.recordEstimatedInput(estimateRetryRequestTokens(requestMessages) + toolSchemaTokens)
+        failover.markSuccess(System.currentTimeMillis() - startedAt)
+        val finalEstimate = estimateRetryRequestTokens(requestMessages) + toolSchemaTokens
+        usageCalibrationMeter?.recordActualUsage(sessId, ModelFailoverTracker.candidateKey(requestModel), streamed.usage, finalEstimate, requestMessages.size)
+        metrics.recordEstimatedInput(finalEstimate)
         requestDiagnostics.recordCacheUsage(sessId, operationId, round, requestAttempt, streamed.usage, overflowRecovered)?.takeIf { it.unexpected }?.let {
             agentEventLogger.log(sessId, "UnexpectedPromptCacheBreak", "检测到非预期前缀缓存失效：reason=${it.reason}，drop=${it.tokenDrop} tokens")
         }
