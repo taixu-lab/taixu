@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 97,
-    "identityHash": "1fde0bd7ff58839bd70afc406ac8b704",
+    "identityHash": "a99c2ab4a922e7fedcb3a98d22aa39d9",
     "entities": [
       {
         "tableName": "tools",
@@ -275,7 +275,7 @@
       },
       {
         "tableName": "harness_sessions",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `modelId` TEXT, `modelVariant` TEXT, `workspace` TEXT NOT NULL, `projectType` TEXT NOT NULL, `approvalMode` TEXT NOT NULL, `runMode` TEXT NOT NULL DEFAULT 'build', `executionTargetJson` TEXT DEFAULT 'unbound', `pinnedAt` INTEGER NOT NULL DEFAULT 0, `activeLaneName` TEXT NOT NULL DEFAULT 'main', `mainParkedLeafId` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `modelId` TEXT, `modelVariant` TEXT, `workspace` TEXT NOT NULL, `projectType` TEXT NOT NULL, `approvalMode` TEXT NOT NULL, `runMode` TEXT NOT NULL DEFAULT 'build', `executionTargetJson` TEXT DEFAULT 'unbound', `pinnedAt` INTEGER NOT NULL DEFAULT 0, `parentSessionId` TEXT, `branchOriginEntryId` TEXT, `branchSourceLane` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -350,15 +350,18 @@
             "defaultValue": "0"
           },
           {
-            "fieldPath": "activeLaneName",
-            "columnName": "activeLaneName",
-            "affinity": "TEXT",
-            "notNull": true,
-            "defaultValue": "'main'"
+            "fieldPath": "parentSessionId",
+            "columnName": "parentSessionId",
+            "affinity": "TEXT"
           },
           {
-            "fieldPath": "mainParkedLeafId",
-            "columnName": "mainParkedLeafId",
+            "fieldPath": "branchOriginEntryId",
+            "columnName": "branchOriginEntryId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "branchSourceLane",
+            "columnName": "branchSourceLane",
             "affinity": "TEXT"
           }
         ],
@@ -1816,7 +1819,7 @@
       },
       {
         "tableName": "harness_lanes",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `name` TEXT NOT NULL, `leafId` TEXT, `currentOperationId` TEXT, `modelId` TEXT, `thinkingLevel` TEXT NOT NULL, `faulted` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `displayName` TEXT NOT NULL DEFAULT '', `parentName` TEXT, PRIMARY KEY(`sessionId`, `name`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `name` TEXT NOT NULL, `leafId` TEXT, `currentOperationId` TEXT, `modelId` TEXT, `thinkingLevel` TEXT NOT NULL, `faulted` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `name`))",
         "fields": [
           {
             "fieldPath": "sessionId",
@@ -1862,18 +1865,6 @@
             "columnName": "updatedAt",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "displayName",
-            "columnName": "displayName",
-            "affinity": "TEXT",
-            "notNull": true,
-            "defaultValue": "''"
-          },
-          {
-            "fieldPath": "parentName",
-            "columnName": "parentName",
-            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -6128,7 +6119,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '1fde0bd7ff58839bd70afc406ac8b704')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a99c2ab4a922e7fedcb3a98d22aa39d9')"
     ]
   }
 }

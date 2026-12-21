@@ -533,6 +533,7 @@ class HarnessLoop(
         backgroundSubagents?.cancelForSession(id)
         sessionApprovalGrants.revokeSession(id)
         agentTaskStateMachine.deleteForSession(id)
+        top.wkbin.taixu.harness.session.reparentBranchChildrenOnDelete(id, sessionDao)
         sessionDao.deleteSession(id)
         rewindController.dropSession(id)
         sessionLoopDetectors.remove(id)

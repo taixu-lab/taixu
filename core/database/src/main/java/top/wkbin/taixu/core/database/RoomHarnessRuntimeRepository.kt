@@ -36,25 +36,7 @@ class RoomHarnessRuntimeRepository(
     }
 
     override suspend fun findLane(sessionId: String, laneName: String) = dao.findLane(sessionId, laneName)
-    override suspend fun upsertLane(lane: HarnessLaneEntity) { dao.upsertLane(lane) }
     override fun observeLanes(sessionId: String) = dao.observeLanes(sessionId)
-
-    override suspend fun sessionBranchCursor(sessionId: String): SessionBranchCursor {
-        val session = sessionDao?.findById(sessionId) ?: return SessionBranchCursor()
-        return SessionBranchCursor(session.activeLaneName, session.mainParkedLeafId)
-    }
-
-    override suspend fun setSessionBranchCursor(sessionId: String, activeLaneName: String, mainParkedLeafId: String?) {
-        sessionDao?.setBranchCursor(sessionId, activeLaneName, mainParkedLeafId)
-    }
-
-    override suspend fun setLaneDisplayName(sessionId: String, laneName: String, displayName: String) {
-        dao.setLaneDisplayName(sessionId, laneName, displayName, System.currentTimeMillis())
-    }
-
-    override suspend fun setLaneParentName(sessionId: String, laneName: String, parentName: String?) {
-        dao.setLaneParentName(sessionId, laneName, parentName, System.currentTimeMillis())
-    }
 
     override suspend fun deleteLane(sessionId: String, laneName: String): Boolean {
         dao.deleteLane(sessionId, laneName)
@@ -62,7 +44,8 @@ class RoomHarnessRuntimeRepository(
     }
     override suspend fun listEntries(sessionId: String): List<HarnessEntryEntity> = dao.listEntries(sessionId).map(::restoreFromStorage)
     override suspend fun listEntryHeaders(sessionId: String): List<HarnessEntryHeader> = dao.listEntryHeaders(sessionId)
-    override suspend fun findEntriesByIds(ids: List<String>): List<HarnessEntryEntity> = if (ids.isEmpty()) emptyList() else dao.listEntriesByIds(ids)
+    override suspend fun findEntriesByIds(ids: List<String>): List<HarnessEntryEntity> =
+        if (ids.isEmpty()) emptyList() else ids.distinct().chunked(500).flatMap { chunk -> dao.listEntriesByIds(chunk).map(::restoreFromStorage) }
     override suspend fun listEntriesInRange(start: Long?, end: Long?): List<HarnessEntryEntity> = dao.listEntriesInRange(start, end).map(::restoreFromStorage)
     override suspend fun countEntriesInRange(start: Long?, end: Long?) = dao.countEntriesInRange(start, end)
 

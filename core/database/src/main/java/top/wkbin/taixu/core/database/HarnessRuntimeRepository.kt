@@ -9,12 +9,7 @@ interface HarnessRuntimeRepository : HarnessQueueEditingRepository {
     suspend fun findLane(sessionId: String, laneName: String): HarnessLaneEntity?
     fun observeLanes(sessionId: String): Flow<List<HarnessLaneEntity>>
     /** 读取会话级分支游标（活动分支 + 主线寄存叶）；默认实现回退 main，兼容测试替身。 */
-    suspend fun sessionBranchCursor(sessionId: String): SessionBranchCursor = SessionBranchCursor()
-    suspend fun setSessionBranchCursor(sessionId: String, activeLaneName: String, mainParkedLeafId: String?) {}
-    suspend fun setLaneDisplayName(sessionId: String, laneName: String, displayName: String) {}
-    suspend fun setLaneParentName(sessionId: String, laneName: String, parentName: String?) {}
     suspend fun deleteLane(sessionId: String, laneName: String): Boolean = false
-    suspend fun upsertLane(lane: HarnessLaneEntity) {}
     suspend fun listEntries(sessionId: String): List<HarnessEntryEntity>
     suspend fun listEntryHeaders(sessionId: String): List<HarnessEntryHeader> =
         listEntries(sessionId).map { HarnessEntryHeader(it.sequence, it.id, it.parentId, it.createdAt, it.entryType, it.customType) }

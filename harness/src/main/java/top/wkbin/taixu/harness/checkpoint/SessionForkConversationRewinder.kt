@@ -1,6 +1,8 @@
 package top.wkbin.taixu.harness.checkpoint
 
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import top.wkbin.taixu.core.database.HarnessRuntimeRepository
 import top.wkbin.taixu.core.database.HarnessSessionEntity
 import top.wkbin.taixu.core.database.HarnessSessionRepository
@@ -93,8 +95,6 @@ class SessionForkConversationRewinder(
                     createdAt = now,
                     updatedAt = now,
                     pinnedAt = 0,
-                    activeLaneName = MAIN_LANE,
-                    mainParkedLeafId = null,
                     parentSessionId = parentSessionId,
                     branchOriginEntryId = branchOriginEntryId,
                     branchSourceLane = branchSourceLane,
@@ -114,6 +114,7 @@ class SessionForkConversationRewinder(
                         id = newEntryId,
                         sessionId = forkedSessionId,
                         parentId = entry.parentId?.let { idRemap[it] },
+                        customType = remapCustomType(entry.customType, idRemap),
                         payloadJson = remapPayloadIds(entry.payloadJson, idRemap),
                     ),
                 )
@@ -122,11 +123,21 @@ class SessionForkConversationRewinder(
         try {
             if (transactionRunner != null) transactionRunner.run { create() } else create()
         } catch (t: Throwable) {
-            runCatching { runtimeRepo.deleteSessionData(forkedSessionId) }
-            runCatching { sessionDao.deleteSession(forkedSessionId) }
+            withContext(NonCancellable) {
+                runCatching { runtimeRepo.deleteSessionData(forkedSessionId) }
+                runCatching { sessionDao.deleteSession(forkedSessionId) }
+            }
             throw t
         }
         return forkedSessionId
+    }
+
+    private fun remapCustomType(customType: String?, idRemap: Map<String, String>): String? {
+        val raw = customType ?: return null
+        if (raw.isBlank() || idRemap.isEmpty()) return raw
+        var out = raw
+        idRemap.forEach { (oldId, newId) -> if (out.contains(oldId)) out = out.replace(oldId, newId) }
+        return out
     }
 
     private fun remapPayloadIds(payloadJson: String, idRemap: Map<String, String>): String {
@@ -168,6 +179,6 @@ class SessionForkConversationRewinder(
 private val ID_KEYS = setOf(
     "id", "parentId", "replyTo", "messageId", "entryId", "messageEntryId",
     "toolCallId", "sourceEntryId", "targetEntryId", "rootId", "leafId",
-    "anchorId", "assistantMessageId", "userMessageId", "callId", "resultEntryId",
+    "anchorId", "assistantMessageId", "userMessageId", "callId", "resultEntryId", "sourceLeafId", "fromLeafId",
 )
 private val ID_LIST_KEYS = setOf("messageIds", "entryIds", "ids", "replyToIds")

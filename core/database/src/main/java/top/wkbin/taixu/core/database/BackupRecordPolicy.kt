@@ -31,8 +31,6 @@ object BackupRecordPolicy {
             if (table != "harness_sessions") rows else rows.map { row ->
                 val mutable = row.toMutableMap()
                 if ("executionTargetJson" !in mutable) mutable["executionTargetJson"] = JsonPrimitive("restore-required")
-                if ("activeLaneName" !in mutable) mutable["activeLaneName"] = JsonPrimitive("main")
-                if ("mainParkedLeafId" !in mutable) mutable["mainParkedLeafId"] = JsonNull
                 if ("parentSessionId" !in mutable) mutable["parentSessionId"] = JsonNull
                 if ("branchOriginEntryId" !in mutable) mutable["branchOriginEntryId"] = JsonNull
                 if ("branchSourceLane" !in mutable) mutable["branchSourceLane"] = JsonNull

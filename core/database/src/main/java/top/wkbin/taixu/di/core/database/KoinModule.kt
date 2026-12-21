@@ -100,7 +100,7 @@ val coreDatabaseModule = module {
     single<HarnessBlobStore> { HarnessBlobStore(context = get()) }
 
     single<RoomHarnessRuntimeRepository> {
-        RoomHarnessRuntimeRepository(dao = get(), blobStore = get(), sessionDao = get())
+        RoomHarnessRuntimeRepository(dao = get(), blobStore = get())
     }
 
     single<McpOAuthCredentialRepository> {

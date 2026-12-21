@@ -128,7 +128,6 @@ class ConversationBranchTreeService(
 
         /** 旧数据 displayName 为空时从 lane 名解析；新分支一定写入 displayName。 */
         fun laneDisplayName(lane: HarnessLaneEntity): String {
-            lane.displayName.trim().takeIf { it.isNotEmpty() }?.let { return it }
             if (!lane.name.startsWith(BRANCH_PREFIX)) return "主线"
             val legacy = lane.name.removePrefix(BRANCH_PREFIX)
             val slug = if (legacy.contains(':')) legacy.substringAfter(':') else ""

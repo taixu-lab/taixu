@@ -328,7 +328,6 @@ class SessionForkConversationRewinderTest {
         assertEquals("root-session", forkedSession.parentSessionId)
         assertEquals("a1", forkedSession.branchOriginEntryId)
         assertEquals("branch:legacy", forkedSession.branchSourceLane)
-        assertEquals("main", forkedSession.activeLaneName)
 
         val forked = repo.entries.filter { it.sessionId == newId }
         assertEquals(listOf("user", "assistant"), forked.map { it.customType })
@@ -348,30 +347,15 @@ class SessionForkConversationRewinderTest {
         appendMessage(repo, "src", "u1", 10)
         appendMessage(repo, "src", "a1", 11, customType = "assistant")
         repo.ensureLane("src", "branch:legacy", "a1")
-        repo.lanes["src" to "branch:legacy"] = repo.lanes.getValue("src" to "branch:legacy")
-            .copy(displayName = "旧分支", parentName = "main")
-        sessions.upsert(
-            sessions.sessions.getValue("src").copy(activeLaneName = "branch:legacy", mainParkedLeafId = "u1")
-        )
-        val store = SessionTreeStore(
-            repo,
-            Json,
-            AppLogger(ApplicationProvider.getApplicationContext(), SensitiveDataRedactor { it }),
-        )
         val rewinder = SessionForkConversationRewinder(sessions, repo, CheckpointStore())
-        val migration = ConversationBranchMigration(sessions, repo, store, rewinder)
+        val migration = ConversationBranchMigration(sessions, repo, rewinder)
 
         assertEquals(1, migration.migrateSession("src"))
-        val src = sessions.sessions.getValue("src")
-        assertEquals("main", src.activeLaneName)
-        assertNull(src.mainParkedLeafId)
-        assertEquals("u1", repo.lanes.getValue("src" to "main").leafId)
         assertFalse(repo.lanes.containsKey("src" to "branch:legacy"))
 
         val migrated = sessions.listAll().single { it.parentSessionId == "src" }
-        assertEquals("旧分支", migrated.title)
+        assertEquals("legacy", migrated.title)
         assertEquals("branch:legacy", migrated.branchSourceLane)
-        assertEquals("main", migrated.activeLaneName)
         val copied = repo.entries.filter { it.sessionId == migrated.id }
         assertEquals(listOf("user", "assistant"), copied.map { it.customType })
 

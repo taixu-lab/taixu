@@ -55,12 +55,6 @@ interface HarnessRuntimeDao : HarnessQueueEditQueries, HarnessBranchQueries, Har
     @Query("SELECT * FROM harness_lanes WHERE sessionId = :sessionId ORDER BY name")
     fun observeLanes(sessionId: String): Flow<List<HarnessLaneEntity>>
 
-    @Query("UPDATE harness_lanes SET displayName = :displayName, updatedAt = :updatedAt WHERE sessionId = :sessionId AND name = :laneName")
-    suspend fun setLaneDisplayName(sessionId: String, laneName: String, displayName: String, updatedAt: Long)
-
-    @Query("UPDATE harness_lanes SET parentName = :parentName, updatedAt = :updatedAt WHERE sessionId = :sessionId AND name = :laneName")
-    suspend fun setLaneParentName(sessionId: String, laneName: String, parentName: String?, updatedAt: Long)
-
     @Query("DELETE FROM harness_lanes WHERE sessionId = :sessionId AND name = :laneName")
     suspend fun deleteLane(sessionId: String, laneName: String)
 

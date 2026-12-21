@@ -9,5 +9,5 @@ import top.wkbin.taixu.harness.session.ConversationBranchTreeService
 val branchTreeModule = module {
     single { HarnessTransactionRunner(database = get()) }
     single { ConversationBranchTreeService(repository = get(), treeStore = get(), sessionDao = get()) }
-    single { ConversationBranchMigration(sessionDao = get(), repository = get(), treeStore = get(), forker = get(), transactionRunner = get()) }
+    single { ConversationBranchMigration(sessionDao = get(), repository = get(), forker = get(), transactionRunner = get()) }
 }
