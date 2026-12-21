@@ -52,6 +52,7 @@ class CrashReporter(
     }
 
     private fun write(thread: Thread, throwable: Throwable) {
+        runCatching { CrashGuard.recordUncaught(context, thread, throwable) }
         runCatching {
             val timestamp = System.currentTimeMillis()
             val rawReport = buildString {
