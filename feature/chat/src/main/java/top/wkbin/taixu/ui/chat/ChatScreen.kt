@@ -528,7 +528,7 @@ fun ChatScreen(
         ConversationBranchGraphSheet(
             nodes = branchTree, running = running,
             onDismiss = { showBranches = false },
-            onSwitch = { lane -> viewModel?.switchBranch(lane); showBranches = false },
+            onSwitch = { lane -> viewModel?.switchBranch(lane); if (!running) showBranches = false },
             onCreateChild = { parent, name -> viewModel?.createChildBranch(parent, name) },
             onRename = { lane, name -> viewModel?.renameBranch(lane, name) },
             onDelete = { lane -> viewModel?.deleteBranch(lane) },

@@ -53,7 +53,6 @@ val featureChatModule = module {
             laneManager = get(),
             branchTreeService = get(),
             branchMigration = get(),
-            branchTransactionRunner = get(),
             conversationForker = get(),
             messageVariantService = get(),
             operationCoordinator = get(),

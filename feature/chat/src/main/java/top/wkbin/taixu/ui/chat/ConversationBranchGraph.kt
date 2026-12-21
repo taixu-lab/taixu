@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -61,7 +62,10 @@ internal fun ConversationBranchGraphSheet(
         consumeHeaderPaddingInContent = true,
     ) {
         val headerPadding = LocalSheetHeaderPadding.current.calculateTopPadding()
-        val sheetHeight = (headerPadding + branchGraphContentHeight(nodes, density) + 28.dp).coerceAtLeast(320.dp)
+        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
+        val sheetHeight = (headerPadding + branchGraphContentHeight(nodes, density) + 28.dp)
+            .coerceAtLeast(320.dp)
+            .coerceAtMost(maxSheetHeight)
         Box(Modifier.fillMaxWidth().height(sheetHeight)) {
             Column(Modifier.fillMaxSize()) {
             if (nodes.isEmpty()) {

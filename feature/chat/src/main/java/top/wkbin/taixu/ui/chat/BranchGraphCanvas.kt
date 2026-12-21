@@ -67,6 +67,8 @@ internal fun BranchGraphCanvas(
     val tertiary = RuntimeTheme.colorScheme.tertiary
     val secondary = RuntimeTheme.colorScheme.secondary
     val error = RuntimeTheme.colorScheme.error
+    val onTertiary = RuntimeTheme.colorScheme.onTertiary
+    val onError = RuntimeTheme.colorScheme.onError
     val statsById = remember(nodes, statsTemplate) {
         nodes.associate { it.laneName to statsTemplate.format(it.messageCount, it.toolCallCount) }
     }
@@ -77,7 +79,7 @@ internal fun BranchGraphCanvas(
     val textByNode = remember(
         nodes, layout.nodeWidth, statsTemplate, textMeasurer, density,
         rootBadge, currentBadge, busyBadge, faultBadge, noUserMessage,
-        primary, onPrimary, surface, messageColor, onSurface, onSurfaceVariant, tertiary, error,
+        primary, onPrimary, surface, messageColor, onSurface, onSurfaceVariant, tertiary, error, onTertiary, onError,
     ) {
         with(density) {
             val nodeW = layout.nodeWidth
@@ -109,9 +111,15 @@ internal fun BranchGraphCanvas(
                     overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = nameMaxWidth),
                 )
+                val nodeMessageColor = when {
+                    node.isBusy -> onTertiary.copy(alpha = 0.9f)
+                    node.faulted -> onError.copy(alpha = 0.9f)
+                    node.isCurrent -> onPrimary.copy(alpha = 0.9f)
+                    else -> messageColor
+                }
                 val message = textMeasurer.measure(
                     text = node.lastUserMessage.ifBlank { noUserMessage },
-                    style = TextStyle(fontSize = 10.sp, color = messageColor),
+                    style = TextStyle(fontSize = 10.sp, color = nodeMessageColor),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = (nodeW - 24.dp.toPx()).toInt()),

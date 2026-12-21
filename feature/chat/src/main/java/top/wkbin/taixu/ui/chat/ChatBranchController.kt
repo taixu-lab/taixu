@@ -65,7 +65,6 @@ class ChatBranchController(
     private val forker: SessionForkConversationRewinder,
     private val sessionStartup: ChatSessionStartup,
     runtimeEvents: StateFlow<List<HarnessEvent>>,
-    private val transactionRunner: top.wkbin.taixu.core.database.HarnessTransactionRunner,
     private val notice: (String) -> Unit,
 ) {
     private val refresh = MutableStateFlow(0)
@@ -106,7 +105,7 @@ class ChatBranchController(
         eventRevision,
     ) { sessionId, sessions, messageRev, refreshValue, eventRev ->
         val title = sessions.firstOrNull { it.id == sessionId }?.title.orEmpty()
-        BranchTreeKey(sessionId, sessions.size, messageRev, refreshValue, eventRev) to title
+        BranchTreeKey(sessionId, sessions.fold(0) { acc, item -> 31 * acc + (item.id + item.title + item.updatedAt).hashCode() }, messageRev, refreshValue, eventRev) to title
     }.distinctUntilChanged().mapLatest { (key, title) ->
         if (key.sessionId.isBlank()) emptyList()
         else try {
@@ -118,6 +117,23 @@ class ChatBranchController(
         }
     }.flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        // 首次进入聊天/分支树时触发旧 branch:* lane 幂等迁移。
+        if (!BranchMigrationGuard.completed) scope.launch {
+            try {
+                val migrated = withContext(Dispatchers.Default) {
+                    branchMutex.withLock { migration.migrateAll() }
+                }
+                BranchMigrationGuard.completed = true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                notice("旧分支迁移失败：${e.message ?: "unknown"}")
+            }
+            refresh.value++
+        }
+    }
 
     /** 从当前会话的指定消息创建分支：克隆一条独立新会话并自动打开。 */
     fun createBranch(messageId: String, displayName: String) {
@@ -241,10 +257,9 @@ class ChatBranchController(
         }
     }
 
-    /** 删除分支会话：其子分支会话挂到父会话，不删除源会话。 */
+    /** 删除分支会话：子会话重挂与失效追溯由 HarnessLoop.deleteSession 统一处理。 */
     fun deleteBranch(nodeSessionId: String) {
-        val current = harnessLoop.currentSessionId.value
-        if (nodeSessionId.isBlank() || nodeSessionId == current) {
+        if (nodeSessionId.isBlank() || nodeSessionId == harnessLoop.currentSessionId.value) {
             notice("当前会话不能在这里删除")
             return
         }
@@ -254,16 +269,10 @@ class ChatBranchController(
         }
         scope.launch {
             branchMutex.withLock {
-                if (harnessLoop.currentSessionId.value == nodeSessionId) {
+                if (nodeSessionId == harnessLoop.currentSessionId.value) {
                     notice("当前会话不能在这里删除")
                     return@withLock
                 }
-                if (harnessLoop.running.value) {
-                    notice("正在运行，无法删除分支")
-                    return@withLock
-                }
-                var movedChildren: List<top.wkbin.taixu.core.database.HarnessSessionEntity> = emptyList()
-                var targetParent: String? = null
                 try {
                     val target = sessionDao.findById(nodeSessionId)
                     if (target == null) {
@@ -274,21 +283,15 @@ class ChatBranchController(
                         notice("无法删除根会话")
                         return@withLock
                     }
-                    targetParent = target.parentSessionId
-                    val now = System.currentTimeMillis()
-                    movedChildren = sessionDao.listAll().filter { it.parentSessionId == nodeSessionId }
-                    transactionRunner.run {
-                        movedChildren.forEach { child ->
-                            sessionDao.upsert(child.copy(parentSessionId = targetParent, updatedAt = now))
-                        }
-                        harnessLoop.deleteSession(nodeSessionId)
+                    if (runtimeRepository.findLane(nodeSessionId, SessionTreeStore.MAIN_LANE)?.currentOperationId != null) {
+                        notice("目标会话正在运行，无法删除分支")
+                        return@withLock
                     }
+                    harnessLoop.deleteSession(nodeSessionId)
                     refresh.value++
                 } catch (c: CancellationException) {
                     throw c
                 } catch (e: Exception) {
-                    // 删除失败时补偿：子分支挂回被删目标
-                    movedChildren.forEach { child -> runCatching { sessionDao.upsert(child) } }
                     notice("删除分支失败：${e.message ?: "unknown"}")
                 }
             }

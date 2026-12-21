@@ -110,7 +110,7 @@ internal fun BranchGraphViewport(
     val topInsetPx = with(density) { topInset.toPx() }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var transform by remember { mutableStateOf(BranchGraphTransform()) }
-    var fitted by remember(layout) { mutableStateOf(false) }
+    var fitted by remember(nodes.firstOrNull { it.kind == ConversationBranchKind.MAIN }?.laneName) { mutableStateOf(false) }
     var showHints by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(4_500); showHints = false }
 
