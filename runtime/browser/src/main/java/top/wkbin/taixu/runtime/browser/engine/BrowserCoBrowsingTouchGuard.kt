@@ -17,8 +17,13 @@ class BrowserCoBrowsingTouchGuard(
     val pageLoans: PageLoans<String> = PageLoans(),
     private val onTouchPauseChanged: ((Boolean) -> Unit)? = null,
 ) {
+    private val lock = Any()
     private val _pausedByUserTouch = MutableStateFlow(false)
     val pausedByUserTouch: StateFlow<Boolean> = _pausedByUserTouch.asStateFlow()
+
+    init {
+        pageLoans.onLoanCleared = { setPaused(false) }
+    }
 
     /** 当前借出页面的对话 ID；未借出时为 `null`。 */
     val activeLoanSession: StateFlow<String?> get() = pageLoans.lentTo
@@ -58,8 +63,11 @@ class BrowserCoBrowsingTouchGuard(
     }
 
     private fun setPaused(paused: Boolean) {
-        if (_pausedByUserTouch.value == paused) return
-        _pausedByUserTouch.value = paused
-        onTouchPauseChanged?.invoke(paused)
+        val callback = synchronized(lock) {
+            if (_pausedByUserTouch.value == paused) return
+            _pausedByUserTouch.value = paused
+            onTouchPauseChanged
+        }
+        callback?.invoke(paused)
     }
 }

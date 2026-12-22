@@ -70,6 +70,9 @@ class RemoteGatewayRouter(
     private val mcpHandler: suspend (body: String, initiatorKind: String) -> String?,
 ) {
     suspend fun route(req: RemoteHttpRequest): RemoteHttpResponse {
+        if (req.body.size > MAX_MCP_BODY_BYTES) {
+            return RemoteHttpResponse.json(413, """{"error":"request_too_large"}""")
+        }
         oauth?.handle(req)?.let { return it }
 
         val authHeader = req.header("Authorization")
@@ -102,9 +105,8 @@ class RemoteGatewayRouter(
         if (req.body.size > MAX_MCP_BODY_BYTES) {
             return RemoteHttpResponse.json(413, """{"error":"request_too_large"}""")
         }
-        // 远程请求永不无条件信任客户端自报的 `person`，降级为 `handoff` 避免绕过无人值守审批策略。
-        val requested = ActionPolicyInitiator.normalize(req.header(ActionPolicyInitiator.HEADER))
-        val initiator = if (requested == ActionPolicyInitiator.PERSON) ActionPolicyInitiator.HANDOFF else requested
+        // 远程入口统一降级为 `handoff`，绝不信任客户端自报的 person/system/workflow/schedule。
+        val initiator = ActionPolicyInitiator.HANDOFF
         val payload = mcpHandler(req.body.toString(Charsets.UTF_8), initiator)
             ?: return RemoteHttpResponse.empty(202)
         return RemoteHttpResponse.json(200, payload)

@@ -188,9 +188,7 @@ object OtlpTraceEncoder {
             val fieldNumber = (tag ushr 3).toInt()
             val wireType = (tag and 0x07L).toInt()
             if (fieldNumber == 1 && wireType == WIRE_LENGTH_DELIMITED) {
-                val (len, bodyStart) = readVarint(bytes, pos)
-                val bodyEnd = bodyStart + len.toInt()
-                require(bodyEnd in bodyStart..bytes.size) { "Truncated partial_success message" }
+                val (bodyStart, bodyEnd) = readDelimitedRange(bytes, pos, "partial_success message")
                 val parsed = decodePartialSuccess(bytes.copyOfRange(bodyStart, bodyEnd))
                 rejected = parsed.rejectedSpans
                 errorMessage = parsed.errorMessage
@@ -218,16 +216,21 @@ object OtlpTraceEncoder {
                     pos = next
                 }
                 fieldNumber == 2 && wireType == WIRE_LENGTH_DELIMITED -> {
-                    val (len, start) = readVarint(bytes, pos)
-                    val end = start + len.toInt()
-                    require(end in start..bytes.size) { "Truncated error_message" }
-                    message = String(bytes, start, len.toInt(), Charsets.UTF_8)
+                    val (start, end) = readDelimitedRange(bytes, pos, "error_message")
+                    message = String(bytes, start, end - start, Charsets.UTF_8)
                     pos = end
                 }
                 else -> pos = skipField(bytes, pos, wireType)
             }
         }
         return OtlpPartialSuccess(rejected, message)
+    }
+
+    private fun readDelimitedRange(bytes: ByteArray, pos: Int, label: String): Pair<Int, Int> {
+        val (len, start) = readVarint(bytes, pos)
+        val remaining = (bytes.size - start).toLong()
+        require(len in 0L..remaining) { "Truncated or invalid $label" }
+        return start to (start + len.toInt())
     }
 
     private fun encodeSpan(span: OtlpSpanData): ByteArray = ProtoWriter().apply {
@@ -293,10 +296,7 @@ object OtlpTraceEncoder {
     private fun skipField(bytes: ByteArray, pos: Int, wireType: Int): Int = when (wireType) {
         WIRE_VARINT -> readVarint(bytes, pos).second
         WIRE_FIXED64 -> (pos + 8).also { require(it <= bytes.size) { "Truncated fixed64" } }
-        WIRE_LENGTH_DELIMITED -> {
-            val (len, start) = readVarint(bytes, pos)
-            (start + len.toInt()).also { require(it in start..bytes.size) { "Truncated bytes" } }
-        }
+        WIRE_LENGTH_DELIMITED -> readDelimitedRange(bytes, pos, "bytes").second
         5 -> (pos + 4).also { require(it <= bytes.size) { "Truncated fixed32" } }
         else -> error("Unsupported wire type: $wireType")
     }

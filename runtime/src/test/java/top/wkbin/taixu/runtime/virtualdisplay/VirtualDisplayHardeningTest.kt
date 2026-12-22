@@ -161,5 +161,35 @@ class VirtualDisplayHardeningTest {
         scheduler.releasePackage("c2", "pkg.x")
         assertEquals(AppExclusiveScheduler.AcquireResult.Acquired, w1.await())
         assertEquals(AppExclusiveScheduler.AcquireResult.Acquired, w2.await())
+
+        // Multi-entry orphan ledger: restoring AppA must NOT delete AppB when AppB fails!
+        val multiLedger = File(tempFolder.root, "vd-multi-ledger.json")
+        var failAppB = true
+        val multiMuter = VirtualDisplayAudioMuter(
+            ownPackageName = "top.wkbin.taixu",
+            ledgerFile = multiLedger,
+            runShell = { cmd ->
+                when {
+                    cmd.startsWith("cmd appops get") -> "PLAY_AUDIO: allow"
+                    cmd.contains("com.app.b") && cmd.endsWith("allow") && failAppB -> null
+                    else -> ""
+                }
+            },
+        )
+        assertTrue(multiMuter.muteForSession("s1", "com.app.a"))
+        assertTrue(multiMuter.muteForSession("s1", "com.app.b"))
+        multiMuter.restoreSession("s1")
+        assertTrue(multiLedger.exists())
+        assertTrue(multiMuter.hasPendingLedgerEntries())
+        val fresh = VirtualDisplayAudioMuter(
+            ownPackageName = "top.wkbin.taixu",
+            ledgerFile = multiLedger,
+            runShell = { cmd -> if (cmd.contains("com.app.b") && cmd.endsWith("allow") && failAppB) null else "" },
+        )
+        assertEquals(0, fresh.restoreOrphanedMutes())
+        assertTrue(multiLedger.exists())
+        failAppB = false
+        assertEquals(1, fresh.restoreOrphanedMutes())
+        assertFalse(multiLedger.exists())
     }
 }

@@ -55,9 +55,12 @@ class VirtualDisplayAudioMuter(
             val count = (refCounts[key] ?: 0) + 1
             refCounts[key] = count
             if (count == 1) {
-                val original = parseAppOpsMode(runShell(getPlayAudioCommand(key))) ?: MODE_ALLOW
-                originalModes[key] = original
-                persistLedgerLockedSafe()
+                // 若此前恢复失败，originalModes 仍保留原始 mode，避免读回 "ignore" 覆盖真实原值。
+                if (!originalModes.containsKey(key)) {
+                    val original = parseAppOpsMode(runShell(getPlayAudioCommand(key))) ?: MODE_ALLOW
+                    originalModes[key] = original
+                    persistLedgerLockedSafe()
+                }
                 val output = runShell(setPlayAudioCommand(key, MODE_IGNORE))
                 if (output == null) {
                     logger?.w("[VD-Audio] 静音命令无响应 pkg=${key.storageKey()}")
@@ -87,15 +90,20 @@ class VirtualDisplayAudioMuter(
         }
     }
 
+    fun hasPendingLedgerEntries(): Boolean = readLedgerEntries().isNotEmpty()
+
     /** 进程启动/恢复时还原账本中遗留且当前无活跃会话占用的静音记录。 */
     suspend fun restoreOrphanedMutes(): Int {
         val entries = readLedgerEntries()
         var restored = 0
         mutex.withLock {
-            for (entry in entries) {
+            // 先把所有待恢复条目预装载进 originalModes，防止恢复第 1 条时误删整份账本文件。
+            val candidates = entries.mapNotNull { entry ->
                 val key = AppAudioKey(entry.packageName, entry.userId)
-                if ((refCounts[key] ?: 0) > 0) continue
-                originalModes.putIfAbsent(key, entry.originalMode)
+                if ((refCounts[key] ?: 0) > 0) null
+                else key.also { originalModes.putIfAbsent(it, entry.originalMode) }
+            }
+            for (key in candidates) {
                 if (restoreKeyLocked(key)) restored++
             }
         }

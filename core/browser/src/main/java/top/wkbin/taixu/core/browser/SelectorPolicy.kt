@@ -83,26 +83,32 @@ object SelectorPolicy {
     /** 页面内 JS 版：定义 `selectsByValue(selector)`，与 Kotlin 实现逐行对应。 */
     val JS: String = """
   const selectsByValue = (() => {
+    const _call = Function.prototype.call;
+    const _test = RegExp.prototype.test;
+    const _replace = String.prototype.replace;
+    const _slice = String.prototype.slice;
+    const _indexOf = String.prototype.indexOf;
+    const _includes = String.prototype.includes;
     const HEX = /^[0-9a-fA-F]${'$'}/;
     const escape = (s, i) => {
       if (i + 1 >= s.length) return ['\ufffd', s.length];
       let j = i + 1;
-      while (j < s.length && j - i <= 6 && HEX.test(s[j])) j++;
+      while (j < s.length && j - i <= 6 && _call.call(_test, HEX, s[j])) j++;
       if (j === i + 1) {
         const cp = s.codePointAt(j);
         return [String.fromCodePoint(cp), j + (cp > 0xffff ? 2 : 1)];
       }
-      const n = parseInt(s.slice(i + 1, j), 16);
+      const n = parseInt(_call.call(_slice, s, i + 1, j), 16);
       const ch = n === 0 || (n >= 0xd800 && n <= 0xdfff) || n > 0x10ffff ? '\ufffd' : String.fromCodePoint(n);
-      return [ch, j < s.length && ' \t\n'.includes(s[j]) ? j + 1 : j];
+      return [ch, j < s.length && _call.call(_includes, ' \t\n', s[j]) ? j + 1 : j];
     };
     const plain = (raw) => {
-      const s = String(raw).replace(/\r\n?|\f/g, '\n');
+      const s = _call.call(_replace, String(raw), /\r\n?|\f/g, '\n');
       let out = '', i = 0;
       while (i < s.length) {
         const c = s[i];
         if (c === '/' && s[i + 1] === '*') {
-          const end = s.indexOf('*/', i + 2);
+          const end = _call.call(_indexOf, s, '*/', i + 2);
           i = end < 0 ? s.length : end + 2;
           out += ' ';
         } else if (c === '"' || c === "'") {
@@ -125,7 +131,7 @@ object SelectorPolicy {
     };
     const BY_VALUE = /\[[ \t\n]*(?:[^ \t\n\[\]|]*[ \t\n]*\|[ \t\n]*)?value(?![\w\u0080-\uffff-])/i;
     const URL_FUNCTION = /url\(/i;
-    return (s) => { const p = plain(s); return URL_FUNCTION.test(p) || BY_VALUE.test(p); };
+    return (s) => { const p = plain(s); return _call.call(_test, URL_FUNCTION, p) || _call.call(_test, BY_VALUE, p); };
   })();
 """.trimIndent()
 }

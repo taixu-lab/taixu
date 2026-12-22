@@ -91,7 +91,10 @@ class VirtualDisplayCoordinator(
     }
 
     private suspend fun ensureDisplayLocked(sessionId: String, bitrateKbps: Int?): Int? {
-        if (orphanMutesRestored.compareAndSet(false, true)) runCatching { audioMuter.restoreOrphanedMutes() }
+        if (!orphanMutesRestored.get()) {
+            val done = runCatching { audioMuter.restoreOrphanedMutes(); !audioMuter.hasPendingLedgerEntries() }.getOrDefault(false)
+            if (done) orphanMutesRestored.set(true)
+        }
         if (twinPhonePreferences?.isVirtualDisplayEnabled() == false) {
             creationFailures[sessionId] = "虚拟屏分身已在设置中禁用；请前往设置 → 手机操作模型启用"
             return null
@@ -148,10 +151,14 @@ class VirtualDisplayCoordinator(
     suspend fun launchApp(sessionId: String = DEFAULT_SESSION_ID, packageName: String): Boolean {
         val external = isExternalAppPackage(packageName)
         if (external) runCatching { audioMuter.muteForSession(sessionId, packageName) }
-        val ok = controller(sessionId).launchApp(packageName)
-        if (ok && external) lastLaunchedPackages[sessionId] = packageName.trim()
-        else if (!ok && external) runCatching { audioMuter.releasePackage(sessionId, packageName) }
-        return ok
+        var ok = false
+        return try {
+            ok = controller(sessionId).launchApp(packageName)
+            if (ok && external) lastLaunchedPackages[sessionId] = packageName.trim()
+            ok
+        } finally {
+            if (!ok && external) runCatching { audioMuter.releasePackage(sessionId, packageName) }
+        }
     }
 
     /**

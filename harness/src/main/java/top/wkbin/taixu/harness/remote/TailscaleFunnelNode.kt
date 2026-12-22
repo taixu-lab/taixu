@@ -24,6 +24,7 @@ import java.io.Writer
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,18 +90,24 @@ class TailscaleFunnelNode(
     private var supervisorJob: Job? = null
     @Volatile private var networkJson: String = "{}"
 
+    init {
+        require(HOSTNAME_REGEX.matches(hostname)) { "Invalid Tailscale hostname: $hostname" }
+    }
+
     @Synchronized
     fun start(network: String = "{}") {
         networkJson = network
         if (supervisorJob?.isActive == true) return
         val port = ensureIngressStarted()
         mutableState.value = TailscaleNodeState.Starting
-        supervisorJob = scope.launch {
+        supervisorJob = scope.launch(Dispatchers.IO) {
             var backoffMs = 2_000L
             while (true) {
                 val startedAt = System.currentTimeMillis()
                 val exitCode = try {
                     runSubprocessOnce(port)
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (e: Exception) {
                     onError(e)
                     mutableState.value = TailscaleNodeState.Failed(e.message ?: e::class.simpleName.orEmpty())
@@ -281,6 +288,8 @@ class TailscaleFunnelNode(
                 if (next is TailscaleNodeState.Off) loggedOut = true
                 mutableState.value = next
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (e: Exception) {
             onError(e)
         }
@@ -317,6 +326,7 @@ class TailscaleFunnelNode(
         const val HEADER_SECRET = "x-taixu-tailscale"
         const val HEADER_CALLER = "x-taixu-caller"
         private val CALLER_IP = Regex("[0-9A-Fa-f.:]{2,45}")
+        private val HOSTNAME_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
         private val json = Json { ignoreUnknownKeys = true }
 
         /** 构造单行安全 NDJSON 网络控制命令（防御换行符注入）。 */

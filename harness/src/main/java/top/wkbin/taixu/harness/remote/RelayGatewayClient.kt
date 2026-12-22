@@ -93,7 +93,16 @@ class RelayTunnelClient(
                     currentSession = session
                     mutableState.value = RelayConnectionState.CONNECTING
                 }
-                session.socket = http.newWebSocket(request, session)
+                val ws = http.newWebSocket(request, session)
+                val cancelledDuringCreate = synchronized(this@RelayTunnelClient) {
+                    if (identityKey != key || currentSession !== session) true
+                    else { session.socket = ws; false }
+                }
+                if (cancelledDuringCreate) {
+                    ws.cancel()
+                    session.dispose(forceCancel = true)
+                    return@launch
+                }
                 val terminalAuthFailure = try {
                     session.finished.await()
                 } finally {
@@ -109,7 +118,8 @@ class RelayTunnelClient(
                     }
                 }
                 if (terminalAuthFailure) return@launch
-                attempts = if (session.opened) 0 else (attempts + 1).coerceAtMost(6)
+                val healthyDuration = session.opened && (System.currentTimeMillis() - session.openedAtMs) >= MIN_HEALTHY_CONN_MS
+                attempts = if (healthyDuration) 0 else (attempts + 1).coerceAtMost(6)
                 val waitMs = (1_000L shl attempts).coerceAtMost(60_000L) + Random.nextLong(500L)
                 coroutineScope {
                     val waiter = async { reconnectDelay(waitMs) }
@@ -142,8 +152,10 @@ class RelayTunnelClient(
         val workers = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
         var socket: WebSocket? = null
         @Volatile var opened = false
+        @Volatile var openedAtMs = 0L
         @Volatile var incompatible = false
         @Volatile private var closingGracefully = false
+        @Volatile private var draining = false
         private val activeJobs = LinkedHashMap<String, Job>()
         private val seenIds = HashSet<String>()
 
@@ -160,6 +172,7 @@ class RelayTunnelClient(
                     return
                 }
                 opened = true
+                openedAtMs = System.currentTimeMillis()
                 mutableState.value = RelayConnectionState.ONLINE
             }
         }
@@ -190,9 +203,19 @@ class RelayTunnelClient(
                 if (!seenIds.add(frame.id)) {
                     reject(webSocket); return
                 }
+                if (draining) {
+                    sendResponse(webSocket, frame.id, RemoteHttpResponse.json(503, """{"error":"reconnecting"}"""))
+                    return
+                }
                 if (seenIds.size > 4096) {
-                    webSocket.close(1001, "Reconnect")
-                    finished.complete(false)
+                    draining = true
+                    val inFlight = activeJobs.values.toList()
+                    workers.launch {
+                        inFlight.forEach { runCatching { it.join() } }
+                        webSocket.close(1001, "Reconnect")
+                        finished.complete(false)
+                    }
+                    sendResponse(webSocket, frame.id, RemoteHttpResponse.json(503, """{"error":"reconnecting"}"""))
                     return
                 }
                 if (activeJobs.size >= MAX_CONCURRENT) {
@@ -284,19 +307,20 @@ class RelayTunnelClient(
         const val MAX_BODY = 1_048_576
         private const val MAX_FRAME = 2 * MAX_BODY
         private const val MAX_CONCURRENT = 8
+        private const val MIN_HEALTHY_CONN_MS = 15_000L
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
         private val FRAME_ID = Regex("[A-Za-z0-9_-]{16,64}")
         private val CLIENT_ID = Regex("[0-9A-Fa-f.:/]{0,64}")
         private val ALLOWED_METHODS = setOf("GET", "POST", "DELETE")
         private val REQUEST_HEADERS = setOf(
-            "authorization", "origin", "x-taixu-client",
+            "authorization", "origin", "x-taixu-client", "cookie", "sec-fetch-site",
             top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER.lowercase(), "content-type",
             "accept", "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id",
             "last-event-id", "accept-language",
         )
         private val RESPONSE_HEADERS = setOf(
             "content-type", "allow", "retry-after", "www-authenticate", "mcp-protocol-version", "location",
-            "x-frame-options", "content-security-policy", "cache-control", "referrer-policy",
+            "x-frame-options", "content-security-policy", "cache-control", "referrer-policy", "set-cookie",
         )
 
         private fun isAllowedPath(path: String): Boolean =

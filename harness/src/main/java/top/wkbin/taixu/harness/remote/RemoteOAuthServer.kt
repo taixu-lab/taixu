@@ -43,20 +43,22 @@ class RemoteOAuthServer(
         val approvedAt: Long? = null, val lastUsedAt: Long? = null,
         val accessHash: String? = null, val accessExpires: Long = 0L,
         val refreshHash: String? = null, val refreshExpires: Long = 0L,
+        val previousRefreshHash: String? = null,
     )
 
     @Serializable
     private data class StoredState(val clients: List<ClientRecord> = emptyList())
 
     private class PendingCode(val clientId: String, val redirect: String, val challenge: String, val expiresAt: Long)
-    private class CsrfEntry(val clientId: String, val redirect: String, val challenge: String, val expiresAt: Long)
+    private class CsrfEntry(val clientId: String, val redirect: String, val challenge: String, val cookieHash: String, val expiresAt: Long)
     private class LockoutBucket(var failures: Int = 0, var lockedUntil: Long = 0L)
     private class AuthRequest(val client: ClientRecord, val redirect: String, val state: String?, val challenge: String)
 
     private val random = SecureRandom()
     private val clientMap = LinkedHashMap<String, ClientRecord>()
+    private val pendingSources = HashMap<String, String>()
     private val pendingCodes = HashMap<String, PendingCode>()
-    private val csrfTokens = LinkedHashMap<String, CsrfEntry>()
+    private val csrfBuckets = LinkedHashMap<String, LinkedHashMap<String, CsrfEntry>>()
     private val lockouts = LinkedHashMap<String, LockoutBucket>()
     private val regWindows = LinkedHashMap<String, MutableList<Long>>()
     private val lastSavedUse = HashMap<String, Long>()
@@ -82,10 +84,10 @@ class RemoteOAuthServer(
     }
 
     @Synchronized
-    fun remove(id: String) { if (clientMap.remove(id) != null) { publish(); persistOrThrow() } }
+    fun remove(id: String) { pendingSources.remove(id); if (clientMap.remove(id) != null) { publish(); persistOrThrow() } }
 
     @Synchronized
-    fun revokeAll() { clientMap.entries.removeAll { it.value.approvedAt != null }; pendingCodes.clear(); csrfTokens.clear(); publish(); persistOrThrow() }
+    fun revokeAll() { clientMap.entries.removeAll { it.value.approvedAt != null }; pendingCodes.clear(); csrfBuckets.clear(); publish(); persistOrThrow() }
 
     /** 生成符合 MCP 授权规范的 401 `WWW-Authenticate` 响应头。 */
     fun challenge(): String = issuer()?.let { "Bearer resource_metadata=\"$it$RESOURCE_METADATA\"" } ?: "Bearer"
@@ -110,6 +112,7 @@ class RemoteOAuthServer(
     /** 若请求路径属于 OAuth 端点则返回响应；否则返回 `null`。 */
     fun handle(req: RemoteHttpRequest): RemoteHttpResponse? {
         if (!owns(req.path)) return null
+        if (req.body.size > MAX_OAUTH_BODY_BYTES) return oauthError(413, "invalid_request", "Request body too large")
         val base = issuer() ?: return notFound()
         return when (req.path) {
             RESOURCE_METADATA, "$RESOURCE_METADATA$resourcePath" -> requireMethod(req, "GET") {
@@ -154,11 +157,13 @@ class RemoteOAuthServer(
             ?: URI(redirects.first()).host
         val client = ClientRecord(randomToken(16), name, redirects, clock())
         synchronized(this) {
-            val now = clock()
-            if (!admitRegistrationLocked(req.source, now)) return oauthError(429, "too_many_requests", "Too many registration attempts")
-            clientMap.entries.removeAll { it.value.approvedAt == null && now - it.value.createdAt > PENDING_CLIENT_TTL_MS }
-            if (clientMap.values.count { it.approvedAt == null } >= MAX_PENDING_CLIENTS) return oauthError(429, "too_many_requests", "Pending client limit reached")
-            clientMap[client.id] = client; publish(); persistOrThrow()
+            val now = clock(); val srcKey = normalizedSource(req.source) ?: "remote"
+            if (!admitRegistrationLocked(srcKey, now)) return oauthError(429, "too_many_requests", "Too many registration attempts")
+            clientMap.entries.removeAll { e -> (e.value.approvedAt == null && now - e.value.createdAt > PENDING_CLIENT_TTL_MS).also { if (it) pendingSources.remove(e.key) } }
+            val pendingForSrc = clientMap.values.count { it.approvedAt == null && (pendingSources[it.id] ?: "remote") == srcKey }
+            if (pendingForSrc >= MAX_PENDING_PER_SOURCE || clientMap.values.count { it.approvedAt == null } >= MAX_PENDING_CLIENTS) return oauthError(429, "too_many_requests", "Pending client limit reached")
+            clientMap[client.id] = client; pendingSources[client.id] = srcKey
+            try { persistOrThrow(); publish() } catch (e: Throwable) { clientMap.remove(client.id); pendingSources.remove(client.id); publish(); throw e }
         }
         return jsonResponse(201, buildJsonObject {
             put("client_id", client.id); put("client_name", client.name)
@@ -170,14 +175,11 @@ class RemoteOAuthServer(
     }
 
     private fun parseAuthRequest(params: Map<String, String>): Pair<AuthRequest?, String?> {
-        val client = synchronized(this) { params["client_id"]?.let { clientMap[it] } }
-            ?: return null to "unknown_client"
-        val redirect = params["redirect_uri"] ?: client.redirects.singleOrNull()
-            ?: return null to "bad_redirect"
+        val client = synchronized(this) { params["client_id"]?.let { clientMap[it] } } ?: return null to "unknown_client"
+        val redirect = params["redirect_uri"] ?: client.redirects.singleOrNull() ?: return null to "bad_redirect"
         if (redirect !in client.redirects) return null to "bad_redirect"
         if (params["response_type"] != "code") return null to "bad_request"
-        val challenge = params["code_challenge"]?.takeIf { PKCE_CHALLENGE.matches(it) }
-            ?: return null to "bad_request"
+        val challenge = params["code_challenge"]?.takeIf { PKCE_CHALLENGE.matches(it) } ?: return null to "bad_request"
         if (params["code_challenge_method"] != "S256") return null to "bad_request"
         return AuthRequest(client, redirect, params["state"]?.take(1024), challenge) to null
     }
@@ -193,45 +195,54 @@ class RemoteOAuthServer(
             return RemoteHttpResponse.html(400, RemoteOAuthHtml.renderErrorPage(zh, problem), RemoteOAuthHtml.AUTH_SECURITY_HEADERS)
         }
         val now = clock()
-        val csrf = synchronized(this) { issueCsrfLocked(auth, now) }
-        val hidden = listOf(
-            "client_id" to auth.client.id, "redirect_uri" to auth.redirect,
-            "response_type" to "code", "code_challenge" to auth.challenge,
-            "code_challenge_method" to "S256", "csrf_token" to csrf,
-        ) + (auth.state?.let { listOf("state" to it) } ?: emptyList())
         val bucketKey = lockoutKey(req, auth.client.id)
+        val existingCookie = RemoteOAuthHtml.extractCookie(req.header("Cookie"), CSRF_COOKIE_NAME)?.takeIf { it.length >= 24 }
+        val csrfCookie = existingCookie ?: randomToken(24)
+        val csrf = synchronized(this) { issueCsrfLocked(bucketKey, auth, sha256Hex(csrfCookie), now) }
+        val hidden = listOf(
+            "client_id" to auth.client.id, "redirect_uri" to auth.redirect, "response_type" to "code",
+            "code_challenge" to auth.challenge, "code_challenge_method" to "S256", "csrf_token" to csrf,
+        ) + (auth.state?.let { listOf("state" to it) } ?: emptyList())
         val locked = synchronized(this) { (lockouts[bucketKey]?.lockedUntil ?: 0L) > now }
         val host = URI(auth.redirect).host ?: auth.redirect
         val page = RemoteOAuthHtml.renderConsentPage(zh, auth.client.name, host, hidden, AUTHORIZE, error, locked)
-        return RemoteHttpResponse.html(if (error != null) 400 else 200, page, RemoteOAuthHtml.AUTH_SECURITY_HEADERS)
+        val headers = if (existingCookie != null) RemoteOAuthHtml.AUTH_SECURITY_HEADERS else {
+            val secureAttr = if (issuer()?.startsWith("https://", true) == true) "; Secure" else ""
+            RemoteOAuthHtml.AUTH_SECURITY_HEADERS + ("Set-Cookie" to "$CSRF_COOKIE_NAME=$csrfCookie; HttpOnly; SameSite=Strict; Path=$AUTHORIZE$secureAttr")
+        }
+        return RemoteHttpResponse.html(if (error != null) 400 else 200, page, headers)
     }
 
     private fun submitAuthorize(req: RemoteHttpRequest, base: String): RemoteHttpResponse {
         val params = RemoteOAuthHtml.parseForm(req.body.toString(Charsets.UTF_8))
         val (auth, _) = parseAuthRequest(params)
         if (auth == null) return renderAuthorizePage(req, params, error = null)
+        val zh = RemoteOAuthHtml.isChinese(req.header("Accept-Language"))
+        val origin = req.header("Origin")
+        val fetchSite = req.header("Sec-Fetch-Site")
+        if ((origin != null && !RemoteOAuthHtml.sameOrigin(origin, base)) ||
+            (fetchSite != null && fetchSite.lowercase() !in setOf("same-origin", "none"))
+        ) {
+            return RemoteHttpResponse.html(403, RemoteOAuthHtml.renderErrorPage(zh, "bad_csrf"), RemoteOAuthHtml.AUTH_SECURITY_HEADERS)
+        }
         val now = clock()
-        val csrfOk = synchronized(this) { consumeCsrfLocked(params["csrf_token"], auth, now) }
+        val bucketKey = lockoutKey(req, auth.client.id)
+        val cookieVal = RemoteOAuthHtml.extractCookie(req.header("Cookie"), CSRF_COOKIE_NAME)
+        val csrfOk = cookieVal != null && synchronized(this) { consumeCsrfLocked(bucketKey, params["csrf_token"], sha256Hex(cookieVal), auth, now) }
         if (!csrfOk) {
-            val zh = RemoteOAuthHtml.isChinese(req.header("Accept-Language"))
             return RemoteHttpResponse.html(403, RemoteOAuthHtml.renderErrorPage(zh, "bad_csrf"), RemoteOAuthHtml.AUTH_SECURITY_HEADERS)
         }
         if (params["action"] != "allow") return redirect(auth, base, "error" to "access_denied")
         val given = params["code"].orEmpty().filter { it.isDigit() }
-        val bucketKey = lockoutKey(req, auth.client.id)
         synchronized(this) {
             val bucket = lockoutBucketLocked(bucketKey)
             if (bucket.lockedUntil > now) return renderAuthorizePage(req, params, error = "locked")
             if (given.length != 6 || !RemoteCrypto.constantTimeEquals(given, code.value)) {
                 bucket.failures++
-                if (bucket.failures >= maxFailures) {
-                    bucket.failures = 0
-                    bucket.lockedUntil = now + lockMs
-                }
+                if (bucket.failures >= maxFailures) { bucket.failures = 0; bucket.lockedUntil = now + lockMs; newCode() }
                 return renderAuthorizePage(req, params, error = "wrong")
             }
-            lockouts.remove(bucketKey)
-            newCode()
+            lockouts.remove(bucketKey); newCode()
             pendingCodes.entries.removeAll { it.value.expiresAt < now }
             val issuedCode = randomToken(32)
             pendingCodes[sha256Hex(issuedCode)] = PendingCode(auth.client.id, auth.redirect, auth.challenge, now + CODE_TTL_MS)
@@ -262,12 +273,15 @@ class RemoteOAuthServer(
                 }
                 "refresh_token" -> {
                     val givenHash = params["refresh_token"]?.let(::sha256Hex)
-                    if (givenHash == null || client.refreshHash == null ||
-                        !RemoteCrypto.constantTimeEquals(givenHash, client.refreshHash) ||
-                        client.refreshExpires < now
+                    if (givenHash != null && client.previousRefreshHash != null &&
+                        RemoteCrypto.constantTimeEquals(givenHash, client.previousRefreshHash)
                     ) {
-                        return oauthError(400, "invalid_grant", "Refresh token is invalid or expired")
+                        clientMap.remove(client.id); pendingSources.remove(client.id); publish(); persistOrThrow()
+                        return oauthError(400, "invalid_grant", "Refresh token reuse detected")
                     }
+                    if (givenHash == null || client.refreshHash == null ||
+                        !RemoteCrypto.constantTimeEquals(givenHash, client.refreshHash) || client.refreshExpires < now
+                    ) return oauthError(400, "invalid_grant", "Refresh token is invalid or expired")
                     issueTokens(client, now)
                 }
                 else -> oauthError(400, "unsupported_grant_type", "Only authorization_code and refresh_token are supported")
@@ -276,43 +290,49 @@ class RemoteOAuthServer(
     }
 
     private fun issueTokens(client: ClientRecord, now: Long): RemoteHttpResponse {
-        val access = randomToken(32)
-        val refresh = randomToken(32)
+        val access = randomToken(32); val refresh = randomToken(32)
         val previous = clientMap[client.id]
         clientMap[client.id] = client.copy(
             accessHash = sha256Hex(access), accessExpires = now + ACCESS_TTL_MS,
             refreshHash = sha256Hex(refresh), refreshExpires = now + REFRESH_TTL_MS,
+            previousRefreshHash = client.refreshHash,
         )
-        try {
-            persistOrThrow()
-            publish()
-        } catch (e: Throwable) {
-            if (previous != null) clientMap[client.id] = previous else clientMap.remove(client.id)
-            publish()
-            throw e
-        }
+        try { persistOrThrow(); pendingSources.remove(client.id); publish() }
+        catch (e: Throwable) { if (previous != null) clientMap[client.id] = previous else clientMap.remove(client.id); publish(); throw e }
         return jsonResponse(200, buildJsonObject {
             put("access_token", access); put("token_type", "Bearer")
             put("expires_in", ACCESS_TTL_MS / 1000L); put("refresh_token", refresh)
         })
     }
 
-    private fun issueCsrfLocked(auth: AuthRequest, now: Long): String {
-        csrfTokens.entries.removeAll { it.value.expiresAt < now }
-        while (csrfTokens.size >= MAX_CSRF_TOKENS) csrfTokens.remove(csrfTokens.keys.first())
+    private fun issueCsrfLocked(bucketKey: String, auth: AuthRequest, cookieHash: String, now: Long): String {
+        val bucket = csrfBuckets.getOrPut(bucketKey) {
+            while (csrfBuckets.size >= MAX_CSRF_BUCKETS) csrfBuckets.remove(csrfBuckets.keys.first())
+            LinkedHashMap()
+        }
+        bucket.entries.removeAll { it.value.expiresAt < now }
+        while (bucket.size >= MAX_CSRF_PER_BUCKET) bucket.remove(bucket.keys.first())
         return randomToken(24).also { token ->
-            csrfTokens[sha256Hex(token)] = CsrfEntry(auth.client.id, auth.redirect, auth.challenge, now + CSRF_TTL_MS)
+            bucket[sha256Hex(token)] = CsrfEntry(auth.client.id, auth.redirect, auth.challenge, cookieHash, now + CSRF_TTL_MS)
         }
     }
 
-    private fun consumeCsrfLocked(raw: String?, auth: AuthRequest, now: Long): Boolean {
+    private fun consumeCsrfLocked(bucketKey: String, raw: String?, cookieHash: String, auth: AuthRequest, now: Long): Boolean {
         val token = raw?.takeIf { it.isNotEmpty() } ?: return false
-        val entry = csrfTokens.remove(sha256Hex(token)) ?: return false
-        return entry.expiresAt >= now && entry.clientId == auth.client.id && entry.redirect == auth.redirect && entry.challenge == auth.challenge
+        val bucket = csrfBuckets[bucketKey] ?: return false
+        val entry = bucket.remove(sha256Hex(token)) ?: return false
+        if (bucket.isEmpty()) csrfBuckets.remove(bucketKey)
+        return entry.expiresAt >= now && entry.clientId == auth.client.id && entry.redirect == auth.redirect &&
+            entry.challenge == auth.challenge && RemoteCrypto.constantTimeEquals(entry.cookieHash, cookieHash)
     }
 
-    private fun lockoutKey(req: RemoteHttpRequest, clientId: String): String =
-        req.source.takeIf { it.isNotBlank() && it != "remote" } ?: "client:$clientId"
+    private fun normalizedSource(raw: String): String? {
+        val s = raw.trim()
+        if (s.isEmpty() || s == "remote" || s.endsWith('|') || s.endsWith("|?")) return null
+        return s
+    }
+
+    private fun lockoutKey(req: RemoteHttpRequest, clientId: String): String = normalizedSource(req.source) ?: "client:$clientId"
 
     private fun lockoutBucketLocked(key: String): LockoutBucket = lockouts.getOrPut(key) {
         while (lockouts.size >= MAX_LOCKOUT_BUCKETS) lockouts.remove(lockouts.keys.first())
@@ -363,9 +383,11 @@ class RemoteOAuthServer(
         private const val DAY_MS = 24L * 3600_000L; const val ACCESS_TTL_MS = 3600_000L; const val REFRESH_TTL_MS = 90L * DAY_MS
         private const val CODE_TTL_MS = 5L * 60_000L; private const val CSRF_TTL_MS = 10L * 60_000L
         private const val PENDING_CLIENT_TTL_MS = 15L * 60_000L; private const val REG_WINDOW_MS = 10L * 60_000L
-        private const val MAX_REG_PER_WINDOW = 10; private const val MAX_CSRF_TOKENS = 64
+        private const val MAX_REG_PER_WINDOW = 10; private const val MAX_CSRF_BUCKETS = 64
+        private const val MAX_CSRF_PER_BUCKET = 8; private const val MAX_OAUTH_BODY_BYTES = 32 * 1024
         private const val MAX_LOCKOUT_BUCKETS = 256; private const val LAST_USED_PERSIST_INTERVAL_MS = 10L * 60_000L
-        private const val MAX_PENDING_CLIENTS = 20
+        private const val MAX_PENDING_CLIENTS = 64; private const val MAX_PENDING_PER_SOURCE = 4
+        private const val CSRF_COOKIE_NAME = "taixu_oauth_csrf"
         private val PKCE_CHALLENGE = Regex("[A-Za-z0-9_-]{43,128}")
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
         fun owns(path: String): Boolean = path.startsWith(RESOURCE_METADATA) || path == SERVER_METADATA || path.startsWith("/oauth/")

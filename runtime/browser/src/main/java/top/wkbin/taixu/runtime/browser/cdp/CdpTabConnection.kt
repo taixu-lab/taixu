@@ -27,6 +27,7 @@ class CdpTabConnection(
     private val store: HookRuleStore,
     private val bodyStore: NetworkBodyStore,
     private val eventBus: BrowserEventBus,
+    private val onDisconnected: ((String) -> Unit)? = null,
 ) : CdpSession.EventListener {
 
     val debug = CdpDebugController(tabId, session, eventBus)
@@ -95,7 +96,8 @@ class CdpTabConnection(
     }
 
     override suspend fun onClosed() {
-        // 断连（WebView 销毁 / devtools 关闭）：状态清理由 CdpManager 感知并重建语义
+        debug.cleanup()
+        onDisconnected?.invoke(tabId)
     }
 
     private suspend fun handlePageEvent(method: String, params: JsonObject) {

@@ -169,9 +169,28 @@ class OtlpTraceAndDiffTest {
                 OtlpTraceSender.send(payload, url, clientOverride = client),
             )
 
-            // HTTP error
-            server.enqueue(MockResponse().setResponseCode(503))
-            assertEquals(OtlpReceipt.HttpError(503), OtlpTraceSender.send(payload, url, clientOverride = client))
+        // HTTP error
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertEquals(OtlpReceipt.HttpError(503), OtlpTraceSender.send(payload, url, clientOverride = client))
+
+        // Malformed truncated protobuf must fail cleanly with IOException (never hang or crash callback).
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/x-protobuf")
+                .setBody(Buffer().write(byteArrayOf(0x0A, 0x10, 0x08))),
+        )
+        var malformedErr = false
+        try { OtlpTraceSender.send(payload, url, clientOverride = client) } catch (_: java.io.IOException) { malformedErr = true }
+        assertTrue(malformedErr)
+
+        // 64-bit varint length with high bit set must fail cleanly without silent Int truncation.
+        val overflowBytes = byteArrayOf(
+            0x0A,
+            0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x10,
+        )
+        var overflowErr = false
+        try { OtlpTraceEncoder.decodeExportResponse(overflowBytes) } catch (_: IllegalArgumentException) { overflowErr = true }
+        assertTrue(overflowErr)
         } finally {
             server.shutdown()
         }

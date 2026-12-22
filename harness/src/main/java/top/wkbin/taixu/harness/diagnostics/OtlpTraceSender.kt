@@ -127,6 +127,11 @@ object OtlpTraceSender {
                             if (continuation.isActive) continuation.resume(result)
                         } catch (e: IOException) {
                             if (continuation.isActive) continuation.resumeWithException(e)
+                        } catch (t: Throwable) {
+                            // 畸形 protobuf 响应可能抛 IllegalArgumentException/IllegalStateException，绝不让回调挂起协程。
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(IOException("Malformed OTLP response: ${t.message}", t))
+                            }
                         }
                     }
                 }

@@ -139,6 +139,18 @@ class BrowserCoBrowsingAndGuardsTest {
         assertFalse(guard.isPausedForTouch())
         assertNull(guard.activeLoanSession.value)
         assertEquals(listOf(true, false, true, false), transitions)
+
+        // Direct pageLoans.end() or closing(unrelatedTab) behavior.
+        guard.pageLoans.offer("conv-b")
+        val loanB = guard.pageLoans.claim("conv-b", "run-b", "tb")!!
+        assertTrue(guard.pageLoans.bind(loanB, borrower))
+        guard.onUserTouchDown("tb")
+        assertTrue(guard.isPausedForTouch())
+        guard.pageLoans.offer("conv-next")
+        assertFalse(guard.pageLoans.closing("unrelated-tab"))
+        assertEquals("conv-next", guard.pageLoans.offeredTo)
+        guard.pageLoans.end("run-b")
+        assertFalse(guard.isPausedForTouch())
     }
 
     @Test
@@ -152,8 +164,12 @@ class BrowserCoBrowsingAndGuardsTest {
         }
         assertTrue(threw)
 
-        val payload = "\"); })(); alert(1); (function(){"
-        val wrapped = ReadOnlyJsGuard.wrapReadOnlyScript(payload)
+        // Unbalanced breakout payload must be rejected before wrapping.
+        var breakoutBlocked = false
+        try { ReadOnlyJsGuard.wrapReadOnlyScript("}); alert(1); (function(){") } catch (_: SecurityException) { breakoutBlocked = true }
+        assertTrue(breakoutBlocked)
+
+        val wrapped = ReadOnlyJsGuard.wrapReadOnlyScript("return document.querySelector('h1');")
         assertTrue(wrapped.contains("selectsByValue"))
         assertTrue(wrapped.contains("__taixuSafeValue"))
         assertTrue(wrapped.contains("tok.startsWith('cc-')"))
@@ -165,12 +181,13 @@ class BrowserCoBrowsingAndGuardsTest {
         assertTrue(wrapped.contains("'sendBeacon'"))
         assertTrue(wrapped.contains("Document.prototype"))
         assertTrue(wrapped.contains("Element.prototype"))
-        assertTrue(wrapped.contains("new Function("))
+        assertTrue(wrapped.contains("HTMLIFrameElement"))
+        assertTrue(wrapped.contains("_call.call(_test"))
+        assertTrue(wrapped.contains("createElement"))
+        assertFalse(wrapped.contains("new Function("))
         assertTrue(wrapped.contains("finally"))
         assertTrue(wrapped.contains("_restore();"))
-        // User script is JSON-string encoded so quote/breakout sequence cannot close new Function(...).
-        assertFalse(wrapped.contains("new Function($payload)"))
-        assertTrue(wrapped.contains("""new Function("\"); })(); alert(1); (function(){");"""))
+        assertTrue(wrapped.contains("})(function(){"))
     }
 
     @Test

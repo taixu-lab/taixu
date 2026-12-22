@@ -66,6 +66,8 @@ class SkillSourceFetcherAndImporterTest {
         assertNull(SkillSourceFetcher.parseGitHubRef("org/repo@../../evil"))
         assertNull(SkillSourceFetcher.parseGitHubRef("org/repo@main?x=1"))
         assertNull(SkillSourceFetcher.parseGitHubRef("org/repo@main#frag"))
+        assertNull(SkillSourceFetcher.parseGitHubRef("https://github.com/bad_owner!/repo"))
+        assertNull(SkillSourceFetcher.parseGitHubRef("https://github.com/org/../tree/main"))
     }
 
     @Test
@@ -90,6 +92,12 @@ class SkillSourceFetcherAndImporterTest {
         )
         val unpackedTar = SkillSourceFetcher.unpackArchive(tarGzBytes)!!
         assertEquals(setOf("skills/tar-demo/SKILL.md"), unpackedTar.keys)
+
+        // Zip directory entry "bomb/" must still count toward MAX_UNPACKED.
+        val bombZip = buildZip(mapOf("bomb/" to ByteArray(SkillSourceFetcher.MAX_UNPACKED.toInt() + 1024)))
+        var bombBlocked = false
+        try { SkillSourceFetcher.unpackArchive(bombZip) } catch (_: java.io.IOException) { bombBlocked = true }
+        assertTrue(bombBlocked)
     }
 
     @Test

@@ -32,6 +32,22 @@ internal object RemoteOAuthHtml {
             }.getOrNull()
         }.toMap()
 
+    fun extractCookie(cookieHeader: String?, name: String): String? =
+        cookieHeader.orEmpty().split(';').map { it.trim() }
+            .firstOrNull { it.startsWith("$name=") }
+            ?.substringAfter('=')?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun sameOrigin(originHeader: String?, issuerBase: String): Boolean {
+        val o = runCatching { URI(originHeader?.trim().orEmpty()) }.getOrNull() ?: return false
+        val b = runCatching { URI(issuerBase.trim()) }.getOrNull() ?: return false
+        val oScheme = o.scheme?.lowercase() ?: return false
+        val bScheme = b.scheme?.lowercase() ?: return false
+        val oHost = o.host?.lowercase() ?: return false
+        val bHost = b.host?.lowercase() ?: return false
+        fun effPort(u: URI, s: String) = if (u.port != -1) u.port else if (s == "https") 443 else 80
+        return oScheme == bScheme && oHost == bHost && effPort(o, oScheme) == effPort(b, bScheme)
+    }
+
     fun isChinese(acceptLanguage: String?): Boolean =
         acceptLanguage.orEmpty().split(',').firstOrNull()?.trim()?.lowercase()?.startsWith("zh") == true
 

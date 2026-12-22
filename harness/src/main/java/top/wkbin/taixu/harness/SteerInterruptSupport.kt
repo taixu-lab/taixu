@@ -29,12 +29,14 @@ internal suspend fun <T : Any> runInterruptibleBySteer(
     if (steerHub.isPending(sessionId)) return null
     val parentContext = currentCoroutineContext()
     val interruptedBySteer = AtomicBoolean(false)
+    val completed = AtomicBoolean(false)
     var result: T? = null
     var failure: Throwable? = null
     coroutineScope {
         val childJob = launch {
             try {
                 result = block()
+                completed.set(true)
             } catch (cancel: CancellationException) {
                 if (cancel.isSteerInterrupt() && parentContext.isActive) {
                     interruptedBySteer.set(true)
@@ -49,6 +51,7 @@ internal suspend fun <T : Any> runInterruptibleBySteer(
             }
         }
         val registration = steerHub.registerInterruptibleCall(sessionId) {
+            if (completed.get()) return@registerInterruptibleCall
             interruptedBySteer.set(true)
             childJob.cancel(SteerInterruptCancellation())
         }
@@ -59,6 +62,7 @@ internal suspend fun <T : Any> runInterruptibleBySteer(
         }
     }
     failure?.let { throw it }
+    if (completed.get() && result != null) return result
     return if (interruptedBySteer.get() && parentContext[Job]?.isActive != false) null else result
 }
 

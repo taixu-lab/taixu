@@ -93,7 +93,14 @@ class CdpManager(
             }
             val ws = openWebSocket(transport, target)
             val session = CdpSession(ws, scope)
-            val conn = CdpTabConnection(tabId, target, session, store, bodyStore, eventBus)
+            var connRef: CdpTabConnection? = null
+            val conn = CdpTabConnection(tabId, target, session, store, bodyStore, eventBus) { closedId ->
+                val expected = connRef ?: return@CdpTabConnection
+                if (connections.remove(closedId, expected)) {
+                    persistedBreakpoints.remove(closedId)
+                }
+            }
+            connRef = conn
             session.start(conn)
             connections[tabId] = conn
             try {

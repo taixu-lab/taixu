@@ -1071,7 +1071,7 @@ class HarnessLoop(
         } finally {
             finishRun(sessId, selfJob, runEpoch)
             pendingStopSummary?.let { pending ->
-                cancelSupport.launchStopSummary(pending, { isSessionBusy(pending.sessId) }) { block -> turnCoordinator.withSessionMutex(pending.sessId, block) }
+                cancelSupport.launchStopSummary(pending, { sessionJobs[pending.sessId]?.isCompleted == false || stateMirrors.isWaitingApproval(pending.sessId) }) { block -> turnCoordinator.withSessionMutex(pending.sessId, block) }
             }
         }
     }

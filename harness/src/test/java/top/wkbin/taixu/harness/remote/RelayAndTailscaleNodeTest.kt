@@ -206,18 +206,25 @@ class RelayAndTailscaleNodeTest {
             val initCmd = TailscaleFunnelNode.encodeInitCommand("sec-123", "{\"ok\":true}")
             assertTrue('\n' !in initCmd && initCmd.contains("\"secret\":\"sec-123\""))
 
-            // RemoteGatewayRouter must never trust client-supplied `person` initiator kind.
+            // RemoteGatewayRouter must force HANDOFF regardless of client-supplied initiator kind (person/system/workflow).
             var capturedInitiator = ""
             val router = RemoteGatewayRouter(null, { "tok" }) { _, kind -> capturedInitiator = kind; "{}" }
-            val r = router.route(
-                RemoteHttpRequest(
-                    method = "POST", path = "/mcp",
-                    headers = mapOf("Authorization" to "Bearer tok", top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER to "person"),
-                    body = "{}".toByteArray(),
-                ),
-            )
-            assertEquals(200, r.status)
-            assertEquals(top.wkbin.taixu.core.browser.ActionPolicyInitiator.HANDOFF, capturedInitiator)
+            for (claimed in listOf("person", "system", "workflow", "schedule")) {
+                val r = router.route(
+                    RemoteHttpRequest(
+                        method = "POST", path = "/mcp",
+                        headers = mapOf("Authorization" to "Bearer tok", top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER to claimed),
+                        body = "{}".toByteArray(),
+                    ),
+                )
+                assertEquals(200, r.status)
+                assertEquals(top.wkbin.taixu.core.browser.ActionPolicyInitiator.HANDOFF, capturedInitiator)
+            }
+
+            // Invalid Tailscale hostname rejected at construction.
+            var badHost = false
+            try { TailscaleFunnelNode(File("/x"), File("/y"), scope, { RemoteHttpResponse.empty(200) }, hostname = "bad host!") } catch (_: IllegalArgumentException) { badHost = true }
+            assertTrue(badHost)
         } finally {
             node.stop()
             scope.cancel()

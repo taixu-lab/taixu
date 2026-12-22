@@ -24,6 +24,9 @@ class RemoteOAuthServerTest {
     private fun extractCsrf(html: String): String =
         Regex("""name="csrf_token" value="([^"]+)"""").find(html)!!.groupValues[1]
 
+    private fun extractCookie(resp: RemoteHttpResponse): String =
+        resp.headers["Set-Cookie"]!!.substringBefore(';')
+
     private fun queryParams(location: String): Map<String, String> =
         URI(location).rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.associate { part ->
             val eq = part.indexOf('=')
@@ -94,43 +97,69 @@ class RemoteOAuthServerTest {
         val consentHtml = consent.body.toString(Charsets.UTF_8)
         assertTrue(consentHtml.contains("no-referrer"))
         assertTrue(consentHtml.contains("Claude Web"))
-        val fetchCsrf = { src: String ->
-            extractCsrf(
-                oauth.handle(
-                    RemoteHttpRequest(
-                        method = "GET", path = RemoteOAuthServer.AUTHORIZE, source = src,
-                        query = "client_id=$clientId&redirect_uri=https://claude.ai/callback&response_type=code&code_challenge=$challenge&code_challenge_method=S256&state=xyz",
-                    ),
-                )!!.body.toString(Charsets.UTF_8),
-            )
+        assertTrue(consent.headers["Set-Cookie"]!!.contains("HttpOnly"))
+        assertTrue(consent.headers["Set-Cookie"]!!.contains("SameSite=Strict"))
+        val fetchCsrfPair = { src: String ->
+            val r = oauth.handle(
+                RemoteHttpRequest(
+                    method = "GET", path = RemoteOAuthServer.AUTHORIZE, source = src,
+                    query = "client_id=$clientId&redirect_uri=https://claude.ai/callback&response_type=code&code_challenge=$challenge&code_challenge_method=S256&state=xyz",
+                ),
+            )!!
+            extractCsrf(r.body.toString(Charsets.UTF_8)) to extractCookie(r)
+        }
+        val authHeaders = { cookie: String, origin: String? ->
+            buildMap {
+                put("Cookie", cookie)
+                origin?.let { put("Origin", it) }
+            }
         }
 
-        // Missing CSRF token is rejected with 403 and does not count as lockout failure.
+        // Missing CSRF token or missing/wrong cookie or cross-origin Origin -> 403 (no lockout increment).
         val noCsrf = formBody(
             "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
             "response_type" to "code", "code_challenge" to challenge,
             "code_challenge_method" to "S256", "action" to "allow", "code" to "000000",
         )
         assertEquals(403, oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker", body = noCsrf))!!.status)
+        val (tokOnly, cookieOnly) = fetchCsrfPair("relay|attacker")
+        val withTok = formBody(
+            "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
+            "response_type" to "code", "code_challenge" to challenge,
+            "code_challenge_method" to "S256", "csrf_token" to tokOnly, "action" to "allow", "code" to "000000",
+        )
+        assertEquals(403, oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker", headers = authHeaders("taixu_oauth_csrf=wrong", null), body = withTok))!!.status)
+        assertEquals(403, oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker", headers = authHeaders(cookieOnly, "https://evil.example.com"), body = withTok))!!.status)
 
-        // Wrong code lockout after 2 failures for attacker bucket only (victim unaffected).
-        val wrongBody = { csrf: String ->
-            formBody(
-                "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
-                "response_type" to "code", "code_challenge" to challenge,
-                "code_challenge_method" to "S256", "csrf_token" to csrf,
-                "action" to "allow", "code" to "000000",
-            )
+        // > 32 KiB OAuth body rejected with 413.
+        assertEquals(413, oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.REGISTER, body = ByteArray(40 * 1024)))!!.status)
+
+        // Wrong code lockout after 2 failures for attacker bucket only AND rotates 6-digit code.
+        val codeBeforeLock = oauth.code.value
+        val wrongPost = { src: String ->
+            val (c, ck) = fetchCsrfPair(src)
+            oauth.handle(
+                RemoteHttpRequest(
+                    "POST", RemoteOAuthServer.AUTHORIZE, source = src, headers = authHeaders(ck, "https://taixu.example.com"),
+                    body = formBody(
+                        "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
+                        "response_type" to "code", "code_challenge" to challenge,
+                        "code_challenge_method" to "S256", "csrf_token" to c, "action" to "allow", "code" to "000000",
+                    ),
+                ),
+            )!!
         }
-        assertEquals(400, oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker", body = wrongBody(fetchCsrf("relay|attacker"))))!!.status)
-        assertEquals(400, oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker", body = wrongBody(fetchCsrf("relay|attacker"))))!!.status)
+        assertEquals(400, wrongPost("relay|attacker").status)
+        assertEquals(400, wrongPost("relay|attacker").status)
+        assertNotEquals(codeBeforeLock, oauth.code.value)
+        val (lockCsrf, lockCookie) = fetchCsrfPair("relay|attacker")
         val lockedResp = oauth.handle(
             RemoteHttpRequest(
-                "POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker",
+                "POST", RemoteOAuthServer.AUTHORIZE, source = "relay|attacker", headers = authHeaders(lockCookie, "https://taixu.example.com"),
                 body = formBody(
                     "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
                     "response_type" to "code", "code_challenge" to challenge,
-                    "code_challenge_method" to "S256", "csrf_token" to fetchCsrf("relay|attacker"),
+                    "code_challenge_method" to "S256", "csrf_token" to lockCsrf,
                     "action" to "allow", "code" to oauth.code.value,
                 ),
             ),
@@ -138,18 +167,22 @@ class RemoteOAuthServerTest {
         assertEquals(400, lockedResp.status)
 
         // Victim source is NOT locked out by attacker!
-        val oldPhoneCode = oauth.code.value
-        val approveResp = oauth.handle(
-            RemoteHttpRequest(
-                "POST", RemoteOAuthServer.AUTHORIZE, source = "relay|victim",
-                body = formBody(
-                    "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
-                    "response_type" to "code", "code_challenge" to challenge,
-                    "code_challenge_method" to "S256", "csrf_token" to fetchCsrf("relay|victim"),
-                    "state" to "xyz", "action" to "allow", "code" to oldPhoneCode,
+        val approve = { src: String ->
+            val (c, ck) = fetchCsrfPair(src)
+            oauth.handle(
+                RemoteHttpRequest(
+                    "POST", RemoteOAuthServer.AUTHORIZE, source = src, headers = authHeaders(ck, "https://taixu.example.com"),
+                    body = formBody(
+                        "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
+                        "response_type" to "code", "code_challenge" to challenge,
+                        "code_challenge_method" to "S256", "csrf_token" to c,
+                        "state" to "xyz", "action" to "allow", "code" to oauth.code.value,
+                    ),
                 ),
-            ),
-        )!!
+            )!!
+        }
+        val oldPhoneCode = oauth.code.value
+        val approveResp = approve("relay|victim")
         assertEquals(302, approveResp.status)
         assertNotEquals(oldPhoneCode, oauth.code.value)
         val redirectParams = queryParams(approveResp.headers["Location"]!!)
@@ -167,18 +200,7 @@ class RemoteOAuthServerTest {
         assertEquals(400, missingRedirect.status)
 
         // Bad PKCE verifier rejected (needs fresh code since missingRedirect consumed authCode)
-        val approveBadPkce = oauth.handle(
-            RemoteHttpRequest(
-                "POST", RemoteOAuthServer.AUTHORIZE, source = "relay|victim",
-                body = formBody(
-                    "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
-                    "response_type" to "code", "code_challenge" to challenge,
-                    "code_challenge_method" to "S256", "csrf_token" to fetchCsrf("relay|victim"),
-                    "action" to "allow", "code" to oauth.code.value,
-                ),
-            ),
-        )!!
-        val codeBadPkce = queryParams(approveBadPkce.headers["Location"]!!)["code"]!!
+        val codeBadPkce = queryParams(approve("relay|victim").headers["Location"]!!)["code"]!!
         val badToken = oauth.handle(
             RemoteHttpRequest(
                 "POST", RemoteOAuthServer.TOKEN,
@@ -192,17 +214,7 @@ class RemoteOAuthServerTest {
         assertEquals(400, badToken.status)
 
         // Fresh auth code + valid verifier succeeds
-        val approve2 = oauth.handle(
-            RemoteHttpRequest(
-                "POST", RemoteOAuthServer.AUTHORIZE, source = "relay|victim",
-                body = formBody(
-                    "client_id" to clientId, "redirect_uri" to "https://claude.ai/callback",
-                    "response_type" to "code", "code_challenge" to challenge,
-                    "code_challenge_method" to "S256", "csrf_token" to fetchCsrf("relay|victim"),
-                    "action" to "allow", "code" to oauth.code.value,
-                ),
-            ),
-        )!!
+        val approve2 = approve("relay|victim")
         val code2 = queryParams(approve2.headers["Location"]!!)["code"]!!
         val tokenResp = oauth.handle(
             RemoteHttpRequest(
@@ -261,9 +273,7 @@ class RemoteOAuthServerTest {
             ),
         )!!
         assertEquals(400, replayRefresh.status)
-
-        // Revoke all clears approved clients
-        oauth.revokeAll()
+        // Replay revokes the compromised client immediately!
         assertTrue(oauth.clients.value.isEmpty())
         assertNull(oauth.clientFor(accessToken))
     }
@@ -279,8 +289,10 @@ class RemoteOAuthServerTest {
         val cid = Json.parseToJsonElement(reg.body.toString(Charsets.UTF_8)).jsonObject["client_id"]!!.jsonPrimitive.content
         val verifier = "w".repeat(48)
         val challenge = RemoteOAuthServer.pkceS256(verifier)
-        val csrf = extractCsrf(oauth.handle(RemoteHttpRequest("GET", RemoteOAuthServer.AUTHORIZE, query = "client_id=$cid&redirect_uri=https://claude.ai/cb&response_type=code&code_challenge=$challenge&code_challenge_method=S256"))!!.body.toString(Charsets.UTF_8))
-        val authCode = queryParams(oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, body = formBody("client_id" to cid, "redirect_uri" to "https://claude.ai/cb", "response_type" to "code", "code_challenge" to challenge, "code_challenge_method" to "S256", "csrf_token" to csrf, "action" to "allow", "code" to oauth.code.value)))!!.headers["Location"]!!)["code"]!!
+        val getAuth = oauth.handle(RemoteHttpRequest("GET", RemoteOAuthServer.AUTHORIZE, query = "client_id=$cid&redirect_uri=https://claude.ai/cb&response_type=code&code_challenge=$challenge&code_challenge_method=S256"))!!
+        val csrf = extractCsrf(getAuth.body.toString(Charsets.UTF_8))
+        val cookie = extractCookie(getAuth)
+        val authCode = queryParams(oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.AUTHORIZE, headers = mapOf("Cookie" to cookie), body = formBody("client_id" to cid, "redirect_uri" to "https://claude.ai/cb", "response_type" to "code", "code_challenge" to challenge, "code_challenge_method" to "S256", "csrf_token" to csrf, "action" to "allow", "code" to oauth.code.value)))!!.headers["Location"]!!)["code"]!!
 
         failSave = true
         var threwToken = false
@@ -295,5 +307,9 @@ class RemoteOAuthServerTest {
         var threwRevoke = false
         try { oauth.revokeAll() } catch (_: IllegalStateException) { threwRevoke = true }
         assertTrue(threwRevoke)
+
+        var threwReg = false
+        try { oauth.handle(RemoteHttpRequest("POST", RemoteOAuthServer.REGISTER, body = """{"redirect_uris":["https://claude.ai/cb2"]}""".toByteArray())) } catch (_: IllegalStateException) { threwReg = true }
+        assertTrue(threwReg)
     }
 }

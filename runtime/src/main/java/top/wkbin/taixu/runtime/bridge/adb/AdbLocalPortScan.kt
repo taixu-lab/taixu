@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
@@ -66,8 +67,11 @@ class AdbLocalPortScan(
                 val opened = scanner.openPorts(host, first..last, excluded, left)
                 openCount += opened.size
                 for (port in opened) {
-                    if (now() >= deadline) break@hosts
-                    if (scanner.speaksAdbTls(host, port, probeTimeoutMs)) {
+                    currentCoroutineContext().ensureActive()
+                    val leftForProbe = deadline - now()
+                    if (leftForProbe <= 0L) break@hosts
+                    val cappedTimeout = minOf(probeTimeoutMs, leftForProbe.toInt().coerceAtLeast(1))
+                    if (scanner.speaksAdbTls(host, port, cappedTimeout)) {
                         found += AdbScanEndpoint(host, port)
                     }
                 }
@@ -133,8 +137,9 @@ class NioAdbPortScanner(
                             } else {
                                 startedAt[ch.register(selector, SelectionKey.OP_CONNECT, port)] = System.currentTimeMillis()
                             }
-                        } catch (_: IOException) {
-                            ch.close()
+                        } catch (t: Throwable) {
+                            runCatching { ch.close() }
+                            if (t is CancellationException) throw t
                         }
                     }
                     selector.select(SELECT_WAIT_MS)

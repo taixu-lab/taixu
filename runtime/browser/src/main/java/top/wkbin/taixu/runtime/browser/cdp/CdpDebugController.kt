@@ -217,7 +217,9 @@ class CdpDebugController(
     suspend fun cleanup() {
         domainMutex.withLock { debugDomainsEnabled = false }
         breakpoints.clear()
+        val wasPaused = _paused.value != null
         clearPaused()
+        if (wasPaused) eventBus.publish(BrowserEvent.DebugResumed(tabId))
     }
 
     private fun clearPaused() {

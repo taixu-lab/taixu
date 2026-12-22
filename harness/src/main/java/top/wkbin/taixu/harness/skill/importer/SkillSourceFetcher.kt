@@ -110,7 +110,7 @@ class SkillSourceFetcher(
 
     private fun fetchGitHub(gh: GitHubSourceRef, nowMs: Long, kind: String?): FetchedSkillTree {
         require(gh.ref == null || isSafeGitRef(gh.ref)) { "Invalid GitHub ref: ${gh.ref}" }
-        val ref = gh.ref ?: runCatching { defaultBranch(gh.owner, gh.repo) }.getOrNull()
+        val ref = gh.ref ?: runCatching { defaultBranch(gh.owner, gh.repo) }.getOrNull()?.takeIf(::isSafeGitRef)
         val commit = runCatching { commitOf(gh.owner, gh.repo, ref ?: "HEAD") }.getOrNull()
         val target = commit ?: ref ?: "HEAD"
         require(isSafeGitRef(target)) { "Invalid GitHub target ref: $target" }
@@ -184,6 +184,8 @@ class SkillSourceFetcher(
 
         private val SHA_40 = Regex("[0-9a-f]{40}")
         private val GIT_REF_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+        private val OWNER_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+        private val REPO_REGEX = Regex("^[A-Za-z0-9_.-]{1,100}$")
         private val OWNER_REPO = Regex("([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100}?)(?:\\.git)?(?:@(\\S+))?")
         private val SKIP_DIRS = setOf("node_modules", ".git", "__pycache__", ".venv", "venv")
 
@@ -230,7 +232,9 @@ class SkillSourceFetcher(
                 }
                 else -> null
             } ?: return null
-            if (parsed.repo == "." || parsed.repo == ".." || (parsed.ref != null && !isSafeGitRef(parsed.ref))) return null
+            if (!OWNER_REGEX.matches(parsed.owner) || !REPO_REGEX.matches(parsed.repo) ||
+                parsed.repo == "." || parsed.repo == ".." || (parsed.ref != null && !isSafeGitRef(parsed.ref))
+            ) return null
             return parsed
         }
 
@@ -257,7 +261,11 @@ class SkillSourceFetcher(
                 while (true) {
                     val entry = zis.nextEntry ?: break
                     if (++seenEntries > MAX_ENTRIES) throw IOException("Archive contains too many entries")
-                    if (entry.isDirectory) continue
+                    if (entry.isDirectory) {
+                        // ZipEntry.isDirectory 仅检查末尾 `/`，恶意条目 "bomb/" 仍须计入解压上限。
+                        total += discardLimited(zis, MAX_UNPACKED - total)
+                        continue
+                    }
                     val name = entry.name.replace('\\', '/').removePrefix("./")
                     if (!SkillTree.isSafePath(name) || name.split('/').any { it in SKIP_DIRS } || name.startsWith("__MACOSX/")) {
                         // 跳过条目同样计入解压总量，防止解压炸弹绕过。
