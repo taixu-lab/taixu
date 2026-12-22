@@ -24,62 +24,156 @@ object ReadOnlyJsGuard {
     }
 
     /**
-     * 校验 [script] 的 `()` / `{}` / `[]` 词法平衡（跳过字符串、模板字面量、行注释与块注释），
+     * 校验 [script] 的 `()` / `{}` / `[]` 词法平衡（跳过字符串、模板字面量、正则字面量、行注释与块注释），
      * 防止闭合兄弟函数字面量逃逸到外层守卫闭包。
+     *
+     * 仅在无歧义的表达式起始位置识别正则字面量；`return`/`throw` 等保留关键字在 `.` 之后、
+     * `++`/`--` 之后、`)`/`}`/`]` 之后及上下文关键字（`of`/`await`）之后均保守视为除号 `/`（fail-closed）。
      */
     internal fun validateBalancedScriptOrThrow(script: String) {
         val stack = ArrayDeque<Char>()
         var i = 0
         val n = script.length
+        var regexAllowed = true
+        var afterDot = false
+
+        fun isLineTerminator(ch: Char): Boolean = ch == '\n' || ch == '\r' || ch == '\u2028' || ch == '\u2029'
+
+        fun skipTemplateTail() {
+            while (i < n && script[i] != '`') {
+                if (script[i] == '\\') i += 2
+                else if (script[i] == '$' && i + 1 < n && script[i + 1] == '{') {
+                    stack.addLast('`')
+                    i += 2
+                    afterDot = false
+                    regexAllowed = true
+                    return
+                } else {
+                    i++
+                }
+            }
+            if (i >= n) throw SecurityException("Unclosed template literal in read-only script")
+            i++
+            afterDot = false
+            regexAllowed = false
+        }
+
         while (i < n) {
             val c = script[i]
             val next = if (i + 1 < n) script[i + 1] else '\u0000'
             when {
+                c.isWhitespace() -> i++
                 c == '/' && next == '/' -> { i += 2; while (i < n && script[i] != '\n') i++ }
                 c == '/' && next == '*' -> {
                     val end = script.indexOf("*/", i + 2)
                     if (end < 0) throw SecurityException("Unclosed block comment in read-only script")
                     i = end + 2
                 }
+                c == '/' -> {
+                    if (regexAllowed) {
+                        i++
+                        var inClass = false
+                        var closed = false
+                        while (i < n) {
+                            val rc = script[i]
+                            if (isLineTerminator(rc)) {
+                                throw SecurityException("Unclosed regex literal in read-only script")
+                            }
+                            when {
+                                rc == '\\' -> {
+                                    if (i + 1 >= n || isLineTerminator(script[i + 1])) {
+                                        throw SecurityException("Unclosed regex literal in read-only script")
+                                    }
+                                    i += 2
+                                }
+                                rc == '[' -> { inClass = true; i++ }
+                                rc == ']' && inClass -> { inClass = false; i++ }
+                                rc == '/' && !inClass -> {
+                                    i++
+                                    while (i < n && (script[i] in 'a'..'z' || script[i] in 'A'..'Z')) i++
+                                    closed = true
+                                    break
+                                }
+                                else -> i++
+                            }
+                        }
+                        if (!closed) throw SecurityException("Unclosed regex literal in read-only script")
+                        afterDot = false
+                        regexAllowed = false
+                    } else {
+                        i += if (next == '=') 2 else 1
+                        afterDot = false
+                        regexAllowed = true
+                    }
+                }
                 c == '\'' || c == '"' -> {
                     i++
                     while (i < n && script[i] != c) { if (script[i] == '\\') i += 2 else i++ }
                     if (i >= n) throw SecurityException("Unclosed string literal in read-only script")
                     i++
+                    afterDot = false
+                    regexAllowed = false
                 }
-                c == '`' -> {
-                    i++
-                    while (i < n && script[i] != '`') {
-                        if (script[i] == '\\') i += 2
-                        else if (script[i] == '$' && i + 1 < n && script[i + 1] == '{') { stack.addLast('`'); i += 2 }
-                        else i++
-                    }
-                    if (i >= n) throw SecurityException("Unclosed template literal in read-only script")
-                    i++
+                c == '`' -> { i++; skipTemplateTail() }
+                c == '(' || c == '{' || c == '[' -> {
+                    stack.addLast(c); i++; afterDot = false; regexAllowed = true
                 }
-                c == '(' || c == '{' || c == '[' -> { stack.addLast(c); i++ }
                 c == ')' || c == '}' || c == ']' -> {
                     val top = stack.removeLastOrNull() ?: throw SecurityException("Unbalanced '$c' in read-only script")
                     if (c == '}' && top == '`') {
-                        i++
-                        while (i < n && script[i] != '`') {
-                            if (script[i] == '\\') i += 2
-                            else if (script[i] == '$' && i + 1 < n && script[i + 1] == '{') { stack.addLast('`'); i += 2; break }
-                            else i++
-                        }
-                        if (i >= n) throw SecurityException("Unclosed template literal in read-only script")
-                        if (script[i] == '`') i++
+                        i++; skipTemplateTail()
                     } else {
                         val expected = when (top) { '(' -> ')'; '{' -> '}'; '[' -> ']'; else -> '\u0000' }
                         if (c != expected) throw SecurityException("Mismatched delimiter '$c' in read-only script")
                         i++
+                        afterDot = false
+                        regexAllowed = false
                     }
                 }
-                else -> i++
+                c == '.' -> {
+                    if (next in '0'..'9') {
+                        i++
+                        while (i < n && (script[i] == '_' || script[i] == '.' || script[i].isLetterOrDigit())) i++
+                        afterDot = false
+                        regexAllowed = false
+                    } else {
+                        i++
+                        afterDot = true
+                        regexAllowed = false
+                    }
+                }
+                c in '0'..'9' -> {
+                    i++
+                    while (i < n && (script[i] == '_' || script[i] == '.' || script[i].isLetterOrDigit())) i++
+                    afterDot = false
+                    regexAllowed = false
+                }
+                c == '_' || c == '$' || c.isLetter() -> {
+                    val start = i
+                    i++
+                    while (i < n && (script[i] == '_' || script[i] == '$' || script[i].isLetterOrDigit())) i++
+                    val word = script.substring(start, i)
+                    val wasAfterDot = afterDot
+                    afterDot = false
+                    regexAllowed = !wasAfterDot && word in REGEX_PREFIX_KEYWORDS
+                }
+                (c == '+' && next == '+') || (c == '-' && next == '-') -> {
+                    i += 2; afterDot = false; regexAllowed = false
+                }
+                c in REGEX_PREFIX_PUNCTUATORS -> {
+                    i++; afterDot = false; regexAllowed = true
+                }
+                else -> { i++; afterDot = false; regexAllowed = false }
             }
         }
         if (stack.isNotEmpty()) throw SecurityException("Unclosed delimiter in read-only script")
     }
+
+    private const val REGEX_PREFIX_PUNCTUATORS = ",;:=?!&|^~+-*%<>"
+    private val REGEX_PREFIX_KEYWORDS = setOf(
+        "return", "throw", "case", "else", "do", "in",
+        "instanceof", "typeof", "void", "delete", "new", "yield",
+    )
 
     /** 以严格 CSP 兼容的兄弟闭包跳板包装 [userScript]（无 `eval`/`new Function`）。 */
     fun wrapReadOnlyScript(userScript: String): String {

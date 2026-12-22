@@ -212,6 +212,7 @@ class RelayTunnelClient(
                     val inFlight = activeJobs.values.toList()
                     workers.launch {
                         inFlight.forEach { runCatching { it.join() } }
+                        closingGracefully = true
                         webSocket.close(1001, "Reconnect")
                         finished.complete(false)
                     }

@@ -191,6 +191,33 @@ class BrowserCoBrowsingAndGuardsTest {
     }
 
     @Test
+    fun `readOnlyJsGuard skips regex literals fail-closed against division smuggling`() {
+        // Unbalanced delimiters inside unambiguous regex literals (and template interpolation) are accepted.
+        val validRegex = "const m = s.match(/\\(/g); const r = /[/(]/i; return /\\)/;"
+        ReadOnlyJsGuard.wrapReadOnlyScript(validRegex)
+        ReadOnlyJsGuard.wrapReadOnlyScript("return `\${/\\(/.test(s)}`;")
+
+        // Ambiguous division positions and invalid regex literals must remain rejected.
+        val rejected = listOf(
+            "obj.return / 1; })(); evil(); // /",
+            "x++ / 1; })(); evil(); // /",
+            "const of = 10; of / 1; })(); evil(); // /",
+            "(1) / 2; })(); evil(); // /",
+            "const r = /\\(",
+            "const r = /\\(\n/",
+        )
+        for (payload in rejected) {
+            var threw = false
+            try {
+                ReadOnlyJsGuard.wrapReadOnlyScript(payload)
+            } catch (_: SecurityException) {
+                threw = true
+            }
+            assertTrue("Expected SecurityException for: $payload", threw)
+        }
+    }
+
+    @Test
     fun `blobDownloadCaptureInstaller builds safe scripts and parses payloads`() {
         val script = BlobDownloadCaptureInstaller.captureBootstrapScript(maxEntries = 16, revokeDelayMs = 15_000L)
         assertTrue(script.contains("window.__taixuBlobCaptureInstalled"))
