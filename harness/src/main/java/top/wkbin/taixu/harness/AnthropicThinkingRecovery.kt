@@ -44,12 +44,17 @@ internal object AnthropicThinkingRecovery {
     suspend fun <T> executeWithRecovery(
         messages: List<ApiMessage>,
         model: ModelConfig,
-        call: suspend (List<ApiMessage>) -> T,
+        canRetry: () -> Boolean = { true },
+        call: suspend (List<ApiMessage>, ModelConfig) -> T,
     ): T = try {
-        call(messages)
+        call(messages, model)
     } catch (error: StaleThinkingSignatureException) {
-        if (!hasThinkingBlocks(messages, model)) throw error.original
-        call(stripThinkingBlocks(messages))
+        if (!canRetry() || !hasThinkingBlocks(messages, model)) throw error.original
+        try {
+            call(stripThinkingBlocks(messages), model.copy(reasoningMode = ReasoningMode.DISABLED))
+        } catch (second: StaleThinkingSignatureException) {
+            throw second.original
+        }
     }
 
     internal class StaleThinkingSignatureException(val original: Exception) : Exception(original.message, original)

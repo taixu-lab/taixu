@@ -65,7 +65,7 @@ class WebViewTabPool(
     hooksEnabled: Boolean = false,
     cdpEnabled: Boolean = false,
     vConsoleEnabled: Boolean = false,
-    blobDownloadCaptureEnabled: Boolean = true,
+    blobDownloadCaptureEnabled: Boolean = false,
     maxCaptureBytes: Long = 6L * 1024 * 1024,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())

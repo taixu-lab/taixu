@@ -43,7 +43,7 @@ class AppExclusiveScheduler {
         timeoutMs: Long,
     ): AcquireResult {
         val pkg = packageName.trim()
-        val signal: CompletableDeferred<Unit>
+        var signal: CompletableDeferred<Unit>
         val initialOwner: String
         synchronized(lock) {
             val owner = appOwners[pkg]
@@ -65,17 +65,25 @@ class AppExclusiveScheduler {
             withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
                 while (true) {
                     signal.await()
-                    synchronized(lock) {
+                    val retryOrResult = synchronized(lock) {
                         val owner = appOwners[pkg]
                         if (owner == null || owner == sessionId) {
                             appOwners[pkg] = sessionId
                             sessionApps.getOrPut(sessionId) { LinkedHashSet() } += pkg
-                            return@withTimeoutOrNull AcquireResult.Acquired
+                            return@synchronized AcquireResult.Acquired
                         }
+                        detectCycleLocked(sessionId, pkg)?.let { cycle ->
+                            return@synchronized AcquireResult.DeadlockDetected(cycle)
+                        }
+                        // 被唤醒但已被其他竞争协程抢先获取：重新登记新信号继续等待剩余超时。
+                        waitEdges[sessionId] = pkg
+                        signal = CompletableDeferred()
+                        waiters.getOrPut(pkg) { mutableListOf() } += signal
+                        null
                     }
-                    // 被唤醒但已被别人抢占时继续检查剩余超时
-                    break
+                    if (retryOrResult != null) return@withTimeoutOrNull retryOrResult
                 }
+                @Suppress("UNREACHABLE_CODE")
                 null
             }
         } finally {

@@ -83,7 +83,10 @@ class RelayAndTailscaleNodeTest {
                             id = "req_id_1234567890",
                             method = "POST",
                             path = "/mcp",
-                            headers = mapOf("content-type" to "application/json"),
+                            headers = mapOf(
+                                "content-type" to "application/json",
+                                top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER.lowercase() to "person",
+                            ),
                             body = Base64.getEncoder().encodeToString("""{"ping":true}""".toByteArray()),
                             client = "203.0.113.5",
                         )
@@ -116,7 +119,8 @@ class RelayAndTailscaleNodeTest {
             scope = scope,
             handle = { req ->
                 assertEquals("relay|203.0.113.5", req.source)
-                RemoteHttpResponse.json(200, """{"ok":true}""")
+                assertEquals("person", req.header(top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER))
+                RemoteHttpResponse.json(200, """{"ok":true}""", extraHeaders = mapOf("X-Frame-Options" to "DENY"))
             },
             allowLoopbackHttp = true,
             reconnectDelay = { kotlinx.coroutines.delay(60_000L) },
@@ -127,6 +131,7 @@ class RelayAndTailscaleNodeTest {
             val resp = withTimeout(5_000L) { receivedFrame.await() }
             assertEquals("response", resp.type)
             assertEquals(200, resp.status)
+            assertEquals("DENY", resp.headers["x-frame-options"])
             assertEquals("""{"ok":true}""", String(Base64.getDecoder().decode(resp.body), Charsets.UTF_8))
             assertEquals(1008, withTimeout(5_000L) { closedCode.await() })
             withTimeout(5_000L) {
@@ -194,6 +199,25 @@ class RelayAndTailscaleNodeTest {
                 TailscaleFunnelNode.parseEventLine("""{"state":"error","message":"boom"}"""),
             )
             assertNull(TailscaleFunnelNode.parseEventLine("not-json"))
+
+            // NDJSON injection resistance: newlines cannot inject sibling control commands.
+            val injected = TailscaleFunnelNode.encodeNetCommand("{\"a\":1}\n{\"logout\":true}")
+            assertTrue('\n' !in injected && '\r' !in injected)
+            val initCmd = TailscaleFunnelNode.encodeInitCommand("sec-123", "{\"ok\":true}")
+            assertTrue('\n' !in initCmd && initCmd.contains("\"secret\":\"sec-123\""))
+
+            // RemoteGatewayRouter must never trust client-supplied `person` initiator kind.
+            var capturedInitiator = ""
+            val router = RemoteGatewayRouter(null, { "tok" }) { _, kind -> capturedInitiator = kind; "{}" }
+            val r = router.route(
+                RemoteHttpRequest(
+                    method = "POST", path = "/mcp",
+                    headers = mapOf("Authorization" to "Bearer tok", top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER to "person"),
+                    body = "{}".toByteArray(),
+                ),
+            )
+            assertEquals(200, r.status)
+            assertEquals(top.wkbin.taixu.core.browser.ActionPolicyInitiator.HANDOFF, capturedInitiator)
         } finally {
             node.stop()
             scope.cancel()

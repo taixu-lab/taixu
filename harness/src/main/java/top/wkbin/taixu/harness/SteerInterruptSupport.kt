@@ -1,5 +1,7 @@
 package top.wkbin.taixu.harness
 
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -26,7 +28,7 @@ internal suspend fun <T : Any> runInterruptibleBySteer(
     if (steerHub == null) return block()
     if (steerHub.isPending(sessionId)) return null
     val parentContext = currentCoroutineContext()
-    var interruptedBySteer = false
+    val interruptedBySteer = AtomicBoolean(false)
     var result: T? = null
     var failure: Throwable? = null
     coroutineScope {
@@ -35,16 +37,19 @@ internal suspend fun <T : Any> runInterruptibleBySteer(
                 result = block()
             } catch (cancel: CancellationException) {
                 if (cancel.isSteerInterrupt() && parentContext.isActive) {
-                    interruptedBySteer = true
+                    interruptedBySteer.set(true)
                 } else {
                     throw cancel
                 }
             } catch (t: Throwable) {
-                failure = t
+                // steer 取消关闭底层 socket 时常抛出 IOException，不视作网络错误传播。
+                if (!(t is IOException && interruptedBySteer.get() && parentContext.isActive)) {
+                    failure = t
+                }
             }
         }
         val registration = steerHub.registerInterruptibleCall(sessionId) {
-            interruptedBySteer = true
+            interruptedBySteer.set(true)
             childJob.cancel(SteerInterruptCancellation())
         }
         try {
@@ -54,7 +59,7 @@ internal suspend fun <T : Any> runInterruptibleBySteer(
         }
     }
     failure?.let { throw it }
-    return if (interruptedBySteer && parentContext[Job]?.isActive != false) null else result
+    return if (interruptedBySteer.get() && parentContext[Job]?.isActive != false) null else result
 }
 
 internal fun Throwable.isSteerInterrupt(): Boolean {

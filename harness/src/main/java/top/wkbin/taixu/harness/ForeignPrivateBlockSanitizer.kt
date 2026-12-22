@@ -29,6 +29,12 @@ internal object ForeignPrivateBlockSanitizer {
         return true
     }
 
+    /** 目标模型是否支持 Google `thought_signature` 往返语义（原生 Gemini 或 Google OpenAI 兼容端点）。 */
+    fun supportsGoogleToolSignatures(targetModel: ModelConfig): Boolean =
+        targetModel.protocol == ApiProtocol.GEMINI ||
+            (targetModel.protocol == ApiProtocol.OPENAI &&
+                OpenAiEndpointCompat.detect(targetModel.baseUrl, targetModel.provider, targetModel.model).googleToolSignatures)
+
     /** 清洗单条投影后的 assistant [ApiMessage]，按 [targetModel] 剥离所有异源私有块。 */
     fun sanitizeAssistantMessage(
         message: ApiMessage,
@@ -53,8 +59,9 @@ internal object ForeignPrivateBlockSanitizer {
         } else {
             null
         }
+        val keepGoogleSig = supportsGoogleToolSignatures(targetModel) && !explicitForeignProvider
         val keptToolCalls = message.tool_calls?.map { call ->
-            if (targetModel.protocol == ApiProtocol.GEMINI && sameProvider) {
+            if (keepGoogleSig) {
                 call
             } else if (call.extra_content != null) {
                 call.copy(extra_content = null)
@@ -87,8 +94,9 @@ internal object ForeignPrivateBlockSanitizer {
             val keptResponses = message.responsesTurn?.takeIf {
                 targetModel.responseApiEnabled && it.matches(targetModel)
             }
+            val keepGoogleSig = supportsGoogleToolSignatures(targetModel)
             val keptToolCalls = message.tool_calls?.map { call ->
-                if (targetModel.protocol == ApiProtocol.GEMINI || call.extra_content == null) call
+                if (keepGoogleSig || call.extra_content == null) call
                 else call.copy(extra_content = null)
             }
             if (keptThinking === message.anthropicThinking &&

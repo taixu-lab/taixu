@@ -83,6 +83,7 @@ data class SkillOriginMetadata(
     val manualOnly: Boolean = false,
     val mcp: List<String> = emptyList(),
     val dependencies: SkillDependencyReport = SkillDependencyReport(),
+    val skillId: String? = null,
 ) {
     /** 便于界面展示的单行来源描述（如 `github.com/org/repo · skills/pdf`）。 */
     fun label(): String {

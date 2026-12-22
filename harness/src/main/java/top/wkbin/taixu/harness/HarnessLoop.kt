@@ -817,7 +817,8 @@ class HarnessLoop(
         QueuedPromptActions(promptQueueManager, turnCoordinator, loopScope,
             ::isSessionBusy, { startNextQueuedLocked(it) }, ::refreshPendingProjection,
             { agentTaskStateMachine.markCancelled(it, "已从等待队列移除") },
-            { sessionId, error -> logger.e("Queue update failed for $sessionId", error); stateMirrors.setError(sessionId, "队列操作失败，请重试") })
+            { sessionId, error -> logger.e("Queue update failed for $sessionId", error); stateMirrors.setError(sessionId, "队列操作失败，请重试") },
+            onSteerEnqueued = { steerHub?.notifySteerArrived(it) })
     }
     override fun removeQueuedPromptById(sessionId: String, itemId: String) = queueActions.removeQueuedPromptById(sessionId, itemId)
     override suspend fun convertQueuedPromptToSteer(sessionId: String, itemId: String) = queueActions.convertQueuedPromptToSteer(sessionId, itemId)
@@ -1004,6 +1005,7 @@ class HarnessLoop(
         block: suspend () -> RunResult,
     ) {
         val selfJob = requireNotNull(currentCoroutineContext()[Job])
+        var pendingStopSummary: top.wkbin.taixu.harness.session.PendingStopSummary? = null
         try {
             turnCoordinator.withSessionTurn(sessId, priority) {
                 stateMirrors.setRunState(sessId, SessionRunState.RUNNING)
@@ -1046,7 +1048,7 @@ class HarnessLoop(
                 }
             }
         } catch (_: CancellationException) {
-            cancelSupport.settleCancellation(sessId, taskId, cancellingSessions.isSet(sessId), { repairDanglingToolCalls(sessId, interrupted = true) }, { isSessionBusy(sessId) })
+            pendingStopSummary = cancelSupport.settleCancellation(sessId, taskId, cancellingSessions.isSet(sessId)) { repairDanglingToolCalls(sessId, interrupted = true) }
         } catch (_: ApprovalPauseException) {
             taskId?.let { agentTaskStateMachine.markWaitingApproval(it) }
             stateMirrors.setRunState(sessId, SessionRunState.WAITING_APPROVAL)
@@ -1068,6 +1070,9 @@ class HarnessLoop(
             )
         } finally {
             finishRun(sessId, selfJob, runEpoch)
+            pendingStopSummary?.let { pending ->
+                cancelSupport.launchStopSummary(pending, { isSessionBusy(pending.sessId) }) { block -> turnCoordinator.withSessionMutex(pending.sessId, block) }
+            }
         }
     }
 
@@ -1193,8 +1198,8 @@ class HarnessLoop(
             }
             agentEventLogger.log(sessId, "ModelRequest", "Round=$round, Model=${model.name}, Provider=${model.provider}")
             val effectiveModel = providerRunner.resolveEffectiveModel(sessId, model)
-            val assistantId = newId()
-            val assistantAt = now()
+            var activeAssistantId = newId()
+            var activeAssistantAt = now()
             val turn = turnRunner.run(
                 sessionId = sessId,
                 remainingRounds = budget.remainingInSegment,
@@ -1202,17 +1207,8 @@ class HarnessLoop(
                     effectiveModel.toolCallMode != ToolCallMode.DISABLED,
                 callProvider = {
                     providerRunner.callProviderWithRetry(
-                        sessId = sessId,
-                        model = effectiveModel,
-                        sessionEntity = sessionEntity,
-                        sessionWorkspace = sessionWorkspace,
-                        operationId = activeOperationId,
-                        assistantId = assistantId,
-                        assistantAt = assistantAt,
-                        round = round,
-                        startedAt = startedAt,
-                        retryPolicy = retryPolicy,
-                        metrics = metrics,
+                        sessId, effectiveModel, sessionEntity, sessionWorkspace, activeOperationId,
+                        activeAssistantId, activeAssistantAt, round, startedAt, retryPolicy, metrics,
                     )
                 },
                 observeResponse = { normalized ->
@@ -1234,8 +1230,8 @@ class HarnessLoop(
                 persistAssistant = { normalized ->
                     providerRunner.persistAssistantOutput(
                         sessId = sessId,
-                        assistantId = assistantId,
-                        assistantAt = assistantAt,
+                        assistantId = activeAssistantId,
+                        assistantAt = activeAssistantAt,
                         round = round,
                         startedAt = startedAt,
                         operationId = activeOperationId,
@@ -1254,10 +1250,18 @@ class HarnessLoop(
                     taken.steering.forEach { agentEventLogger.log(sessId, "SteeringMessage", it.text); messageProjector.publishPersisted(sessId, it) }
                     metrics.followUpConsumed(taken.followUps.size); metrics.steeringInjected(taken.steering.size); taken.continuationCount
                 },
-                onLeakedToolCallRetry = { norm, prompt ->
-                    agentEventLogger.log(sessId, "LeakedToolCallRetry", "检测到未解析工具调用 ${norm.leakedToolName.orEmpty()}，注入纠偏提示并重试")
-                    promptQueueManager.enqueue(sessId, PromptQueue.STEER, PendingMessage(text = prompt))
-                    drainSteeringMessages(sessId)
+                onLeakedToolCallRetry = { norm, _ ->
+                    agentEventLogger.log(sessId, "LeakedToolCallRetry", "检测到未解析工具调用 ${norm.leakedToolName.orEmpty()}，移除漏出气泡并做无污染纠偏重试")
+                    messageProjector.remove(sessId, activeAssistantId)
+                },
+                callProviderRetry = { ephemeralTail ->
+                    activeAssistantId = newId()
+                    activeAssistantAt = now()
+                    providerRunner.callProviderWithRetry(
+                        sessId, effectiveModel, sessionEntity, sessionWorkspace, activeOperationId,
+                        activeAssistantId, activeAssistantAt, round, startedAt, retryPolicy, metrics,
+                        ephemeralTailMessages = ephemeralTail,
+                    )
                 },
                 enforceToolLimit = { allCalls, result ->
                     val effectiveCalls = toolRoundRunner.enforceToolRoundLimit(

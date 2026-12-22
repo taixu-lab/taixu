@@ -150,4 +150,20 @@ class MeteredModelTest {
         val result = adapter.chat(testModel(), emptyList())
         assertEquals("ok", result.content)
     }
+
+    @Test
+    fun `ledger clear resets cumulative tally`() = runBlocking {
+        val ledger = InMemoryModelUsageLedger()
+        val adapter = MeteredLlmApiAdapter(inner = FakeAdapter(), sink = ledger)
+        adapter.chat(testModel(), emptyList())
+        assertEquals(100L, ledger.totals.value.inputTokens)
+
+        ledger.clear()
+        assertEquals(0, ledger.totals.value.calls)
+        assertEquals(0L, ledger.totals.value.inputTokens)
+
+        adapter.chat(testModel(), emptyList())
+        assertEquals(1, ledger.totals.value.calls)
+        assertEquals(100L, ledger.totals.value.inputTokens)
+    }
 }

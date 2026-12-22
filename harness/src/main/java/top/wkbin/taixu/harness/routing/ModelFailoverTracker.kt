@@ -49,7 +49,7 @@ class ModelFailoverTracker() {
     fun orderCandidates(candidates: List<ModelConfig>): List<ModelConfig> {
         if (candidates.size <= 1) return candidates
         val now = clock()
-        pruneExpiredLocked(now)
+        pruneStaleLocked(now)
         val healthy = ArrayList<ModelConfig>(candidates.size)
         val cooled = ArrayList<Pair<Long, ModelConfig>>()
         for (candidate in candidates) {
@@ -97,7 +97,7 @@ class ModelFailoverTracker() {
     @Synchronized
     fun recordFailure(model: ModelConfig, throwable: Throwable): Long {
         val now = clock()
-        pruneExpiredLocked(now)
+        pruneStaleLocked(now)
         val key = candidateKey(model)
         val previous = cooldowns[key]
         val failures = (previous?.consecutiveFailures ?: 0) + 1
@@ -136,12 +136,13 @@ class ModelFailoverTracker() {
     @Synchronized
     fun isCoolingDown(model: ModelConfig): Boolean {
         val now = clock()
-        val entry = cooldowns[candidateKey(model)] ?: return false
-        if (entry.untilMillis <= now) {
-            cooldowns.remove(candidateKey(model))
+        val key = candidateKey(model)
+        val entry = cooldowns[key] ?: return false
+        if (entry.untilMillis + STREAK_RETENTION_MS <= now) {
+            cooldowns.remove(key)
             return false
         }
-        return true
+        return entry.untilMillis > now
     }
 
     @Synchronized
@@ -150,15 +151,16 @@ class ModelFailoverTracker() {
         latencyEwmaMs.clear()
     }
 
-    private fun pruneExpiredLocked(now: Long) {
+    private fun pruneStaleLocked(now: Long) {
         val iterator = cooldowns.entries.iterator()
         while (iterator.hasNext()) {
-            if (iterator.next().value.untilMillis <= now) iterator.remove()
+            if (iterator.next().value.untilMillis + STREAK_RETENTION_MS <= now) iterator.remove()
         }
     }
 
     companion object {
         private const val MAX_TRACKED_CANDIDATES = 256
+        internal const val STREAK_RETENTION_MS = 15 * 60_000L
         internal const val QUOTA_EXHAUSTED_COOLDOWN_MS = 15 * 60 * 1_000L
         internal const val AUTH_COOLDOWN_MS = 5 * 60 * 1_000L
         internal const val DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000L

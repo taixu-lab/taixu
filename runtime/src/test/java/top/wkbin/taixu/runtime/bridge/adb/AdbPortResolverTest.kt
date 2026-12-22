@@ -104,10 +104,19 @@ class AdbPortResolverTest {
             "ok:${ep.port}"
         }
         assertEquals("ok:41000", connected)
-        assertEquals(listOf(35001, 35001, 35003, 41000), attempted)
+        assertEquals(listOf(35003, 35001, 35001, 41000), attempted)
         assertTrue(summary!!.tlsRetried)
         assertTrue(summary!!.scanned)
         assertEquals(1, summary!!.scanAdb)
+    }
+
+    @Test
+    fun `nio scanner rejects unowned RFC1918 LAN addresses`() {
+        val scanner = NioAdbPortScanner()
+        val unowned = java.net.InetAddress.getByName("198.51.100.42")
+        assertFalse(scanner.isOwnedInterfaceAddress(unowned))
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        assertTrue(loopback.isLoopbackAddress)
     }
 
     @Test

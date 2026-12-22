@@ -6,21 +6,27 @@ import io.ktor.server.application.call
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.EngineConnectorBuilder
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.queryString
-import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.Writer
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +37,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Tailscale Funnel 子进程节点状态机。 */
 sealed interface TailscaleNodeState {
@@ -111,7 +120,7 @@ class TailscaleFunnelNode(
     @Synchronized
     fun networkChanged(network: String) {
         networkJson = network
-        sendCommand("""{"net":$network}""")
+        sendCommand(encodeNetCommand(network))
     }
 
     fun stop() {
@@ -162,7 +171,14 @@ class TailscaleFunnelNode(
 
     private fun ensureIngressStarted(): Int {
         ingressServer?.let { if (ingressPort > 0) return ingressPort }
-        val srv = embeddedServer(CIO, port = 0, host = "127.0.0.1", watchPaths = emptyList()) {
+        val exceptionHandler = CoroutineExceptionHandler { _, t -> onError(t) }
+        val connector = EngineConnectorBuilder().apply { host = "127.0.0.1"; port = 0 }
+        val srv = CoroutineScope(Dispatchers.IO + exceptionHandler).embeddedServer(
+            CIO,
+            connectors = arrayOf(connector),
+            watchPaths = emptyList(),
+            parentCoroutineContext = exceptionHandler,
+        ) {
             routing {
                 route("{...}") {
                     handle {
@@ -171,11 +187,26 @@ class TailscaleFunnelNode(
                                 values.firstOrNull()?.let { put(name, it) }
                             }
                         }
+                        val givenSecret = headerMap.entries.firstOrNull { it.key.equals(HEADER_SECRET, true) }?.value
+                        if (givenSecret == null || !RemoteCrypto.constantTimeEquals(givenSecret, secret)) {
+                            call.respondBytes(ByteArray(0), status = HttpStatusCode.Forbidden)
+                            return@handle
+                        }
+                        val contentLength = call.request.headers["Content-Length"]?.toLongOrNull()
+                        if (contentLength != null && contentLength > RemoteGatewayRouter.MAX_MCP_BODY_BYTES) {
+                            call.respondBytes(ByteArray(0), status = HttpStatusCode.PayloadTooLarge)
+                            return@handle
+                        }
+                        val body = readBoundedBody(call.receiveChannel(), RemoteGatewayRouter.MAX_MCP_BODY_BYTES)
+                        if (body == null) {
+                            call.respondBytes(ByteArray(0), status = HttpStatusCode.PayloadTooLarge)
+                            return@handle
+                        }
                         val req = RemoteHttpRequest(
                             method = call.request.httpMethod.value,
                             path = call.request.path(),
                             headers = headerMap,
-                            body = call.receive<ByteArray>(),
+                            body = body,
                             query = call.request.queryString(),
                             source = "tailscale|?",
                         )
@@ -204,18 +235,34 @@ class TailscaleFunnelNode(
         return boundPort
     }
 
+    private suspend fun readBoundedBody(channel: ByteReadChannel, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        while (!channel.isClosedForRead) {
+            val read = channel.readAvailable(buf, 0, buf.size)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun runSubprocessOnce(port: Int): Int? {
         stateDir.mkdirs()
         val proc = synchronized(this) {
             if (supervisorJob == null) return null
             ProcessBuilder(binary.absolutePath).apply {
+                // 清空继承环境变量，且绝不通过环境变量传递 secret（PRoot 同 UID 可读 /proc/<pid>/environ）。
+                environment().clear()
                 environment().putAll(
                     mapOf(
+                        "PATH" to "/system/bin:/vendor/bin",
+                        "HOME" to stateDir.absolutePath,
                         "TAIXU_TS_DIR" to stateDir.absolutePath,
                         "TAIXU_TS_UPSTREAM" to "127.0.0.1:$port",
-                        "TAIXU_TS_SECRET" to secret,
                         "TAIXU_TS_HOSTNAME" to hostname,
-                        "HOME" to stateDir.absolutePath,
                     ),
                 )
                 stateDir.parentFile?.let { parent ->
@@ -224,7 +271,7 @@ class TailscaleFunnelNode(
             }.start().also { started ->
                 process = started
                 stdin = started.outputStream.bufferedWriter()
-                sendCommand("""{"net":$networkJson}""")
+                sendCommand(encodeInitCommand(secret, networkJson))
             }
         }
         var loggedOut = false
@@ -249,6 +296,7 @@ class TailscaleFunnelNode(
     }
 
     private fun sendCommand(line: String) {
+        require('\n' !in line && '\r' !in line) { "Control command must be a single NDJSON line" }
         val writer = stdin ?: return
         runCatching {
             writer.write(line)
@@ -270,6 +318,18 @@ class TailscaleFunnelNode(
         const val HEADER_CALLER = "x-taixu-caller"
         private val CALLER_IP = Regex("[0-9A-Fa-f.:]{2,45}")
         private val json = Json { ignoreUnknownKeys = true }
+
+        /** 构造单行安全 NDJSON 网络控制命令（防御换行符注入）。 */
+        internal fun encodeNetCommand(network: String): String {
+            val parsed = runCatching { json.parseToJsonElement(network) }.getOrElse { buildJsonObject {} }
+            return json.encodeToString(JsonElement.serializer(), buildJsonObject { put("net", parsed) })
+        }
+
+        /** 构造首条控制命令：经 stdin 传递回环密钥与网络快照，不落入进程环境变量。 */
+        internal fun encodeInitCommand(secret: String, network: String): String {
+            val parsed = runCatching { json.parseToJsonElement(network) }.getOrElse { buildJsonObject {} }
+            return json.encodeToString(JsonElement.serializer(), buildJsonObject { put("secret", secret); put("net", parsed) })
+        }
 
         /** 解析子进程输出的 NDJSON 状态行；无效行返回 `null`。 */
         fun parseEventLine(line: String): TailscaleNodeState? {

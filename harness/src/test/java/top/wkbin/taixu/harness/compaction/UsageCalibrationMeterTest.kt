@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.wkbin.taixu.harness.ApiProtocol
 import top.wkbin.taixu.harness.ChatUsage
 
 class UsageCalibrationMeterTest {
@@ -112,5 +113,22 @@ class UsageCalibrationMeterTest {
         val calibrated = meter.effectiveInputTokens("s-cal", "m1", rawTotal, 12)
         val overhead = (calibrated - rawTotal).coerceAtLeast(0)
         assertTrue("expected substantial positive calibration overhead, got $overhead", overhead > 40_000)
+    }
+
+    @Test
+    fun `anthropic cache read and write tokens are counted in calibration anchor`() {
+        val meter = UsageCalibrationMeter()
+        meter.recordActualUsage(
+            sessionId = "s-anth",
+            modelKey = "claude",
+            usage = ChatUsage(inputTokens = 100, outputTokens = 50, cacheReadTokens = 9_900, cacheWriteTokens = 0),
+            estimatedTotalTokens = 10_000,
+            messageCount = 6,
+            protocol = ApiProtocol.ANTHROPIC,
+        )
+        // observedRatio = 10000/10000 = 1.0 => EMA = 1.2 * 0.7 + 1.0 * 0.3 = 1.14 (not collapsed to 0.6)
+        assertEquals(1.14, meter.ratioFor("s-anth"), 1e-4)
+        val projected = meter.effectiveInputTokens("s-anth", "claude", 10_000, 6)
+        assertEquals(10_050, projected)
     }
 }

@@ -152,16 +152,25 @@ class BrowserCoBrowsingAndGuardsTest {
         }
         assertTrue(threw)
 
-        val wrapped = ReadOnlyJsGuard.wrapReadOnlyScript("return document.querySelector('h1');")
+        val payload = "\"); })(); alert(1); (function(){"
+        val wrapped = ReadOnlyJsGuard.wrapReadOnlyScript(payload)
         assertTrue(wrapped.contains("selectsByValue"))
         assertTrue(wrapped.contains("__taixuSafeValue"))
         assertTrue(wrapped.contains("tok.startsWith('cc-')"))
         assertTrue(wrapped.contains("type === 'password'"))
-        assertTrue(wrapped.contains("fetch, XMLHttpRequest, WebSocket, EventSource"))
-        assertTrue(wrapped.contains("sendBeacon"))
+        assertTrue(wrapped.contains("'fetch'"))
+        assertTrue(wrapped.contains("'XMLHttpRequest'"))
+        assertTrue(wrapped.contains("'WebSocket'"))
+        assertTrue(wrapped.contains("'EventSource'"))
+        assertTrue(wrapped.contains("'sendBeacon'"))
+        assertTrue(wrapped.contains("Document.prototype"))
+        assertTrue(wrapped.contains("Element.prototype"))
+        assertTrue(wrapped.contains("new Function("))
         assertTrue(wrapped.contains("finally"))
-        assertTrue(wrapped.contains("_taixuRestore();"))
-        assertTrue(wrapped.contains("return document.querySelector('h1');"))
+        assertTrue(wrapped.contains("_restore();"))
+        // User script is JSON-string encoded so quote/breakout sequence cannot close new Function(...).
+        assertFalse(wrapped.contains("new Function($payload)"))
+        assertTrue(wrapped.contains("""new Function("\"); })(); alert(1); (function(){");"""))
     }
 
     @Test
@@ -170,21 +179,32 @@ class BrowserCoBrowsingAndGuardsTest {
         assertTrue(script.contains("window.__taixuBlobCaptureInstalled"))
         assertTrue(script.contains("MAX_ENTRIES = 16"))
         assertTrue(script.contains("REVOKE_DELAY_MS = 15000"))
+        assertTrue(script.contains("MAX_TOTAL_BYTES"))
+        assertTrue(script.contains("origRevoke(url)"))
         assertTrue(script.contains("URL.createObjectURL"))
         assertTrue(script.contains("URL.revokeObjectURL"))
-        assertTrue(script.contains("window.__taixuReadBlob"))
+        assertTrue(script.contains("window.__taixuStartReadBlob"))
+        assertTrue(script.contains("window.__taixuPollReadBlob"))
+        assertFalse(script.contains("return new Promise"))
 
-        val expr = BlobDownloadCaptureInstaller.readBlobExpression("blob:https://example.test/\"abc\"", 4096L)
+        val expr = BlobDownloadCaptureInstaller.startReadBlobExpression("r1", "blob:https://example.test/\"abc\"", 4096L)
         assertTrue(expr.contains("4096"))
         assertTrue(expr.contains("\\\"abc\\\""))
+        val pollExpr = BlobDownloadCaptureInstaller.pollReadBlobExpression("r1")
+        assertTrue(pollExpr.contains("__taixuPollReadBlob"))
 
         val ok = BlobDownloadCaptureInstaller.parseBlobPayload(
-            """ "{\"ok\":true,\"mimeType\":\"application/pdf\",\"size\":4,\"base64\":\"YWJjZA==\"}" """.trim(),
+            """ "{\"ok\":true,\"status\":\"done\",\"mimeType\":\"application/pdf\",\"size\":4,\"base64\":\"YWJjZA==\"}" """.trim(),
         )
         assertTrue(ok.ok)
+        assertEquals("done", ok.status)
         assertEquals("application/pdf", ok.mimeType)
         assertEquals(4L, ok.size)
         assertEquals("YWJjZA==", ok.base64)
+
+        val pending = BlobDownloadCaptureInstaller.parseBlobPayload("""{"ok":false,"status":"pending"}""")
+        assertFalse(pending.ok)
+        assertEquals("pending", pending.status)
 
         val tooLarge = BlobDownloadCaptureInstaller.parseBlobPayload(
             """{"ok":false,"error":"blob_too_large","size":99999999,"mimeType":"video/mp4"}""",

@@ -120,14 +120,15 @@ class TaiXuApplication : Application(), Configuration.Provider {
         ReminderCenter.initialize(this)
         configureCursorWindowSize()
         crashReporter.install()
-        val crashLoopSafeMode = CrashGuard.inspectOnStartup(this)
-        if (crashLoopSafeMode) {
-            Log.w(TAG, "检测到短时间内连续崩溃，已进入安全模式：跳过后台自动启动与中断恢复")
-        }
         recoverPendingDataBackup()
         migrateLegacyAttachments()
         installMemoryWatchdog()
         appScope.launch(Dispatchers.IO) {
+            // 在 IO 线程检查崩溃循环（避免主线程同步 Binder IPC 与读取 ANR 轨迹文件）
+            val crashLoopSafeMode = runCatching { CrashGuard.inspectOnStartup(this@TaiXuApplication) }.getOrDefault(false)
+            if (crashLoopSafeMode) {
+                Log.w(TAG, "检测到短时间内连续崩溃，已进入安全模式：跳过后台自动启动与中断恢复")
+            }
             // 并发执行互不依赖的启动任务（crash 导出 / 特权恢复 / 浏览器 MCP bootstrap /
             // 技能入库 / MCP 预设入库），单任务失败不拖垮其他任务。
             coroutineScope {

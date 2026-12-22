@@ -44,9 +44,9 @@ class AdbPortResolver(
 
         val orderedSources: List<suspend () -> List<AdbScanEndpoint>> = listOf(
             { listOfNotNull(explicitPort?.takeIf { it in VALID_PORT_RANGE }?.let { AdbScanEndpoint(localHost, it) }) },
-            { listOfNotNull(savedPort?.takeIf { it in VALID_PORT_RANGE && it !in pairingPorts }?.let { AdbScanEndpoint(localHost, it) }) },
             { listOfNotNull(systemPropertyPort?.takeIf { it in VALID_PORT_RANGE && it !in pairingPorts }?.let { AdbScanEndpoint(localHost, it) }) },
             { mdnsEndpoints.filter { it.port in VALID_PORT_RANGE && it.port !in pairingPorts } },
+            { listOfNotNull(savedPort?.takeIf { it in VALID_PORT_RANGE && it !in pairingPorts }?.let { AdbScanEndpoint(localHost, it) }) },
             {
                 if (scan == null || (explicitPort != null && explicitPort in VALID_PORT_RANGE)) {
                     emptyList()

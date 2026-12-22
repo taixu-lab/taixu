@@ -1,11 +1,37 @@
 package top.wkbin.taixu.harness.remote
 
+import java.net.URI
+import java.net.URLDecoder
+
 /**
- * 手机端 OAuth 2.1 授权页 HTML 渲染器（中/英双语 + 暗色模式 + `no-referrer`）。
+ * 手机端 OAuth 2.1 授权页 HTML 渲染器（中/英双语 + 暗色模式 + `no-referrer`）与表单/重定向辅助。
  *
  * Adapted from wangzan101/Mika (Apache-2.0, commit fa9e538).
  */
 internal object RemoteOAuthHtml {
+    val AUTH_SECURITY_HEADERS: Map<String, String> = mapOf(
+        "X-Frame-Options" to "DENY",
+        "Content-Security-Policy" to "frame-ancestors 'none'; default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+        "Cache-Control" to "no-store",
+        "Referrer-Policy" to "no-referrer",
+    )
+
+    fun isValidRedirect(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        if (uri.fragment != null || uri.host.isNullOrEmpty() || uri.userInfo != null) return false
+        return uri.scheme == "https" || (uri.scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "[::1]", "::1"))
+    }
+
+    fun parseForm(raw: String): Map<String, String> =
+        raw.split('&').filter { it.isNotEmpty() }.mapNotNull { part ->
+            val eq = part.indexOf('=')
+            runCatching {
+                val key = URLDecoder.decode(if (eq < 0) part else part.substring(0, eq), "UTF-8")
+                val value = if (eq < 0) "" else URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                key to value
+            }.getOrNull()
+        }.toMap()
+
     fun isChinese(acceptLanguage: String?): Boolean =
         acceptLanguage.orEmpty().split(',').firstOrNull()?.trim()?.lowercase()?.startsWith("zh") == true
 
@@ -21,6 +47,7 @@ internal object RemoteOAuthHtml {
         val msg = when (problemCode) {
             "unknown_client" -> if (zh) "该客户端登记已失效，请返回重新发起连接。" else "This client’s registration has expired. Go back and connect again."
             "bad_redirect" -> if (zh) "回调地址与登记不一致，已拒绝。" else "The return address does not match the registered redirect URI."
+            "bad_csrf" -> if (zh) "授权页面已过期，请刷新后重试。" else "This authorization form expired. Reload and try again."
             else -> if (zh) "授权请求不完整，请返回重新发起连接。" else "The authorization request is incomplete. Go back and connect again."
         }
         return wrap(if (zh) "zh" else "en", title, "<div class=\"brand\">${if (zh) "太墟 TaiXu" else "TaiXu"}</div><h1>${escapeHtml(title)}</h1><p class=\"who\">${escapeHtml(msg)}</p>")

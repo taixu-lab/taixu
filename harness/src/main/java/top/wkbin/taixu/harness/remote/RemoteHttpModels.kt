@@ -35,10 +35,14 @@ data class RemoteHttpResponse(
             headers = mapOf("Content-Type" to "application/json; charset=utf-8") + extraHeaders,
         )
 
-        fun html(status: Int, page: String): RemoteHttpResponse = RemoteHttpResponse(
+        fun html(
+            status: Int,
+            page: String,
+            extraHeaders: Map<String, String> = emptyMap(),
+        ): RemoteHttpResponse = RemoteHttpResponse(
             status = status,
             body = page.toByteArray(Charsets.UTF_8),
-            headers = mapOf("Content-Type" to "text/html; charset=utf-8"),
+            headers = mapOf("Content-Type" to "text/html; charset=utf-8") + extraHeaders,
         )
 
         fun empty(status: Int, headers: Map<String, String> = emptyMap()): RemoteHttpResponse =
@@ -98,7 +102,9 @@ class RemoteGatewayRouter(
         if (req.body.size > MAX_MCP_BODY_BYTES) {
             return RemoteHttpResponse.json(413, """{"error":"request_too_large"}""")
         }
-        val initiator = ActionPolicyInitiator.normalize(req.header(ActionPolicyInitiator.HEADER))
+        // 远程请求永不无条件信任客户端自报的 `person`，降级为 `handoff` 避免绕过无人值守审批策略。
+        val requested = ActionPolicyInitiator.normalize(req.header(ActionPolicyInitiator.HEADER))
+        val initiator = if (requested == ActionPolicyInitiator.PERSON) ActionPolicyInitiator.HANDOFF else requested
         val payload = mcpHandler(req.body.toString(Charsets.UTF_8), initiator)
             ?: return RemoteHttpResponse.empty(202)
         return RemoteHttpResponse.json(200, payload)

@@ -41,9 +41,9 @@ class CdpTabConnection(
      * attach 后装配：Debugger 域 + 断点重放 + worker auto-attach + Fetch 拦截。
      * [existingBreakpoints] 为重 attach 时宿主保存的断点快照。
      */
-    suspend fun setup(existingBreakpoints: List<DebugBreakpoint>) {
-        // 页面主会话：Runtime/Debugger + 断点重放
-        debug.setup(existingBreakpoints)
+    suspend fun setup(existingBreakpoints: List<DebugBreakpoint>, eagerDebugDomains: Boolean = false) {
+        // 页面主会话：Runtime/Debugger + 断点重放（默认懒启用以免触发反调试检测）
+        debug.setup(existingBreakpoints, eagerEnable = eagerDebugDomains)
         // worker / 子 target 自动挂载（flatten：事件经同一 WS 的 sessionId 路由）
         runCatching {
             session.send(

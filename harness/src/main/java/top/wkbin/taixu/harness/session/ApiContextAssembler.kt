@@ -240,15 +240,20 @@ class ApiContextAssembler(
                 0
             }
             if (computedKeepFromIndex > 0) {
-                val preCompactTokens = ContextWindowPolicy.estimateTokens(systemPrompt) +
-                    ContextWindowPolicy.estimateTokens(compactedContext.summaryLayer) +
-                    recallTokens() + msgs.sumOf(ContextWindowPolicy::tokensOf)
+                val baseSystemTokens = ContextWindowPolicy.estimateTokens(systemPrompt) +
+                    ContextWindowPolicy.estimateTokens(compactedContext.summaryLayer) + recallTokens()
+                val rawHistoryTokens = msgs.sumOf(ContextWindowPolicy::tokensOf)
+                val rawTotalEstimate = baseSystemTokens + rawHistoryTokens + toolSchemaReserveTokens
+                val calibrationOverhead = if (usageCalibrationMeter != null && usageCalibrationMeter.hasAnchor(sessId)) {
+                    (usageCalibrationMeter.effectiveInputTokens(sessId, ModelFailoverTracker.candidateKey(model), rawTotalEstimate, msgs.size) - rawTotalEstimate).coerceAtLeast(0)
+                } else 0
+                val preHistoryTokens = rawHistoryTokens + calibrationOverhead
                 val foldingLimitForHysteresis = ContextWindowPolicy.foldingLimitFor(
                     budget = budgetTokens, ratioPercent = foldingRatioPercent,
-                    systemTokens = ContextWindowPolicy.estimateTokens(systemPrompt) + ContextWindowPolicy.estimateTokens(compactedContext.summaryLayer) + recallTokens(),
+                    systemTokens = baseSystemTokens,
                     reserveTokens = model.compactionReserveTokens, toolSchemaReserveTokens = toolSchemaReserveTokens,
                 )
-                val skipForHysteresis = usageCalibrationMeter?.shouldSkipCompactionForHysteresis(sessId, preCompactTokens, foldingLimitForHysteresis, budgetTokens) == true
+                val skipForHysteresis = usageCalibrationMeter?.shouldSkipCompactionForHysteresis(sessId, preHistoryTokens, foldingLimitForHysteresis, budgetTokens) == true
                 if (!skipForHysteresis) {
                     var keepFromIndex = computedKeepFromIndex
                     if (compactionSteward != null && compactionEnabled) {
@@ -268,13 +273,11 @@ class ApiContextAssembler(
                     ).also { trace?.messages(ContextStage.COMPACTION, msgs, it.messages) }
                     msgs = compactedContext.messages
                     allocateBackground()
-                    val postTokens = ContextWindowPolicy.estimateTokens(systemPrompt) +
-                        ContextWindowPolicy.estimateTokens(compactedContext.summaryLayer) +
-                        recallTokens() + msgs.sumOf(ContextWindowPolicy::tokensOf)
-                    usageCalibrationMeter?.markCompacted(sessId, postTokens)
                     if (compactionEnabled) {
                         msgs = ContextWindowPolicy.projectForUsage(msgs, compactionEnabled = true).also { trace?.messages(ContextStage.RETAINED_HISTORY, msgs, it) }
                     }
+                    val postHistoryTokens = msgs.sumOf(ContextWindowPolicy::tokensOf)
+                    usageCalibrationMeter?.markCompacted(sessId, postHistoryTokens)
                 }
             }
             if (compactionEnabled) {

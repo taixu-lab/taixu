@@ -1,7 +1,9 @@
 package top.wkbin.taixu.harness.compaction
 
 import kotlin.math.ceil
+import top.wkbin.taixu.harness.ApiProtocol
 import top.wkbin.taixu.harness.ChatUsage
+import top.wkbin.taixu.harness.messagePromptTokens
 
 /**
  * 真实用量锚点校准器（对照 Mika `UsageMeter` / `ContextLimits` 适配）。
@@ -36,11 +38,13 @@ class UsageCalibrationMeter {
         usage: ChatUsage,
         estimatedTotalTokens: Int,
         messageCount: Int,
+        protocol: ApiProtocol = ApiProtocol.OPENAI,
     ) {
-        if (sessionId.isBlank() || usage.inputTokens <= 0L) return
+        val actualInput = usage.messagePromptTokens(protocol)?.toLong() ?: usage.inputTokens
+        if (sessionId.isBlank() || actualInput <= 0L) return
         val state = getOrCreateLocked(sessionId)
         if (estimatedTotalTokens > 0) {
-            val observedRatio = (usage.inputTokens.toDouble() / estimatedTotalTokens.toDouble())
+            val observedRatio = (actualInput.toDouble() / estimatedTotalTokens.toDouble())
                 .coerceIn(MIN_RATIO, MAX_RATIO)
             state.calibratedRatio = (state.calibratedRatio * (1.0 - EMA_ALPHA) + observedRatio * EMA_ALPHA)
                 .coerceIn(MIN_RATIO, MAX_RATIO)
@@ -48,7 +52,7 @@ class UsageCalibrationMeter {
         val resent = (usage.outputTokens - usage.reasoningTokens).coerceAtLeast(0L)
         state.anchor = Anchor(
             modelKey = modelKey,
-            inputTokens = usage.inputTokens,
+            inputTokens = actualInput,
             resentOutputTokens = resent,
             estimatedAtAnchor = estimatedTotalTokens.coerceAtLeast(0),
             messageCountAtAnchor = messageCount.coerceAtLeast(0),

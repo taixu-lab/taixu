@@ -154,16 +154,24 @@ object OtlpTraceSender {
         }
     }
 
+    private val IPV4_LITERAL_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+
+    private fun isIpLiteral(host: String): Boolean = IPV4_LITERAL_REGEX.matches(host) || ':' in host
+
     internal fun isLocalHost(host: String): Boolean {
         val h = host.trim().trimStart('[').trimEnd(']').lowercase()
         if (h == "localhost" || h.endsWith(".local")) return true
         if (h == "::1") return true
+        // 仅解析 IP 字面量，避免 validateEndpoint 在主线程对域名触发同步 DNS。
+        if (!isIpLiteral(h)) return false
         val parsed = runCatching { InetAddress.getByName(h) }.getOrNull()
         return parsed != null && isLocalAddress(parsed)
     }
 
     private fun isLocalAddress(addr: InetAddress): Boolean {
-        if (addr.isLoopbackAddress || addr.isLinkLocalAddress) return true
+        // 显式排除链路本地地址（含云元数据 169.254.169.254 与 IPv6 fe80::/10）。
+        if (addr.isLinkLocalAddress) return false
+        if (addr.isLoopbackAddress) return true
         return when (addr) {
             is Inet4Address -> {
                 val b = addr.address

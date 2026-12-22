@@ -28,6 +28,12 @@ import top.wkbin.taixu.harness.task.AgentStateMachine
  * 2. 若为用户主动停止且本轮产生过工具操作或半截草稿，在进程级 [scope] 中异步生成简洁交代，
  *    校验会话末尾未漂移后作为普通 `AssistantText` 落库，供用户阅读及下一轮「继续」承接上下文。
  */
+internal data class PendingStopSummary(
+    val sessId: String,
+    val input: StopSummaryInput,
+    val expectedTailId: String?,
+)
+
 internal class HarnessCancelSupport(
     private val scope: CoroutineScope,
     private val sessionDao: HarnessSessionRepository,
@@ -45,8 +51,7 @@ internal class HarnessCancelSupport(
         taskId: String?,
         userInitiated: Boolean,
         repairDanglingToolCalls: suspend () -> Unit,
-        isSessionBusy: () -> Boolean,
-    ) {
+    ): PendingStopSummary? {
         withContext(NonCancellable) {
             repairDanglingToolCalls()
             taskId?.let { agentTaskStateMachine.markCancelled(it) }
@@ -59,14 +64,22 @@ internal class HarnessCancelSupport(
         )
         logger.i("Harness loop cancelled for session $sessId")
         stateMirrors.setRunState(sessId, SessionRunState.IDLE)
-        if (!userInitiated || sessId in tombstonedSessions) return
+        if (!userInitiated || sessId in tombstonedSessions) return null
 
         val snapshot = messageProjector.messagesFlow(sessId).value
-        val input = buildInput(snapshot) ?: return
-        if (!StopSummaryGenerator.worthSummarizing(input)) return
-        val expectedTailId = snapshot.lastOrNull()?.id
+        val input = buildInput(snapshot) ?: return null
+        if (!StopSummaryGenerator.worthSummarizing(input)) return null
+        return PendingStopSummary(sessId = sessId, input = input, expectedTailId = snapshot.lastOrNull()?.id)
+    }
+
+    /** 在 `finishRun` 清理完忙碌状态后再异步生成并在会话互斥锁内校验末尾未漂移后落库。 */
+    fun launchStopSummary(
+        pending: PendingStopSummary,
+        isSessionBusy: () -> Boolean,
+        withSessionMutex: suspend (suspend () -> Unit) -> Unit,
+    ) {
         scope.launch {
-            publishStopSummary(sessId, input, expectedTailId, isSessionBusy)
+            publishStopSummary(pending.sessId, pending.input, pending.expectedTailId, isSessionBusy, withSessionMutex)
         }
     }
 
@@ -75,6 +88,7 @@ internal class HarnessCancelSupport(
         input: StopSummaryInput,
         expectedTailId: String?,
         isSessionBusy: () -> Boolean,
+        withSessionMutex: suspend (suspend () -> Unit) -> Unit,
     ) {
         val summaryText = runCatching {
             val binding = runCatching { sessionDao.findById(sessId) }.getOrNull()
@@ -101,19 +115,21 @@ internal class HarnessCancelSupport(
             )
         }.getOrElse { StopSummaryGenerator.buildPlainSummary(input) }
 
-        if (sessId in tombstonedSessions || isSessionBusy()) return
-        val currentTailId = messageProjector.messagesFlow(sessId).value.lastOrNull()?.id
-        if (currentTailId != expectedTailId) return
-        val note = AssistantText(
-            id = UUID.randomUUID().toString(),
-            createdAt = System.currentTimeMillis(),
-            text = summaryText,
-        )
-        runCatching {
-            messageStore.append(sessId, note)
-            messageProjector.publishPersisted(sessId, note)
-        }.onFailure { err ->
-            logger.w("Failed to publish stop summary for $sessId: ${err.message}")
+        withSessionMutex {
+            if (sessId in tombstonedSessions || isSessionBusy()) return@withSessionMutex
+            val currentTailId = messageProjector.messagesFlow(sessId).value.lastOrNull()?.id
+            if (currentTailId != expectedTailId) return@withSessionMutex
+            val note = AssistantText(
+                id = UUID.randomUUID().toString(),
+                createdAt = System.currentTimeMillis(),
+                text = summaryText,
+            )
+            runCatching {
+                messageStore.append(sessId, note)
+                messageProjector.publishPersisted(sessId, note)
+            }.onFailure { err ->
+                logger.w("Failed to publish stop summary for $sessId: ${err.message}")
+            }
         }
     }
 

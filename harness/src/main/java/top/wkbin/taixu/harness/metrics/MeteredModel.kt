@@ -125,7 +125,7 @@ class InMemoryModelUsageLedger(
 ) : ModelUsageSink {
     private val lock = Any()
     private val deque = ArrayDeque<MeteredCallRecord>(maxEntries.coerceAtLeast(1))
-    private val tally = RunUsageTally()
+    private var tally = RunUsageTally()
     private val _totals = MutableStateFlow(UsageTallySnapshot())
     val totals: StateFlow<UsageTallySnapshot> = _totals.asStateFlow()
 
@@ -145,6 +145,7 @@ class InMemoryModelUsageLedger(
     fun clear() {
         synchronized(lock) {
             deque.clear()
+            tally = RunUsageTally()
             _totals.value = UsageTallySnapshot()
         }
     }

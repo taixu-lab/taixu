@@ -59,6 +59,15 @@ class ModelFailoverEnhancementTest {
 
         val afterReset = tracker.recordFailure(primary, TransientHttpException("503", httpCode = 503))
         assertEquals(30_000L, afterReset)
+
+        // Advancing clock past cooldown expiry must still escalate consecutive failures!
+        now += 31_000L
+        assertFalse(tracker.isCoolingDown(primary))
+        assertEquals(60_000L, tracker.recordFailure(primary, TransientHttpException("503", httpCode = 503)))
+        now += 61_000L
+        assertFalse(tracker.isCoolingDown(primary))
+        assertEquals(120_000L, tracker.recordFailure(primary, TransientHttpException("503", httpCode = 503)))
+        assertEquals(3, tracker.consecutiveFailures(primary))
     }
 
     @Test

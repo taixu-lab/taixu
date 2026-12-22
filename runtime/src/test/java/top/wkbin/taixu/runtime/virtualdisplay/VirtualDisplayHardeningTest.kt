@@ -116,4 +116,50 @@ class VirtualDisplayHardeningTest {
         s3.releaseSession("sC"); s3.releaseSession("sB"); s3.releaseSession("sA")
         w1.cancel(); w2.cancel()
     }
+
+    @Test
+    fun `audio muter rejects injection names, retains ledger on shell failure, and scheduler handles contention`() = runBlocking {
+        var threwPkg = false
+        try { VirtualDisplayAudioMuter.setPlayAudioCommand(AppAudioKey("com.a; id"), "ignore") } catch (_: IllegalArgumentException) { threwPkg = true }
+        assertTrue(threwPkg)
+
+        var threwMode = false
+        try { VirtualDisplayAudioMuter.setPlayAudioCommand(AppAudioKey("com.valid.app"), "ignore; id") } catch (_: IllegalArgumentException) { threwMode = true }
+        assertTrue(threwMode)
+
+        val ledger = File(tempFolder.root, "vd-fail-ledger.json")
+        var failRestore = true
+        val muter = VirtualDisplayAudioMuter(
+            ownPackageName = "top.wkbin.taixu",
+            ledgerFile = ledger,
+            runShell = { cmd ->
+                when {
+                    cmd.startsWith("cmd appops get") -> "PLAY_AUDIO: allow"
+                    cmd.endsWith("allow") && failRestore -> null
+                    else -> ""
+                }
+            },
+        )
+        assertFalse(muter.muteForSession("s1", "com.bad;reboot"))
+        assertTrue(muter.muteForSession("s1", "com.test.app"))
+        muter.restoreSession("s1")
+        // Restore failed (null) -> ledger must stay intact for later orphan recovery.
+        assertTrue(ledger.exists())
+        failRestore = false
+        assertEquals(1, muter.restoreOrphanedMutes())
+        assertFalse(ledger.exists())
+
+        // Multi-waiter contention: loser must keep waiting instead of returning TimedOut early.
+        val scheduler = AppExclusiveScheduler()
+        assertEquals(AppExclusiveScheduler.AcquireResult.Acquired, scheduler.tryAcquire("owner", "pkg.x"))
+        val w1 = async { scheduler.awaitAndAcquire("c1", "pkg.x", 1_500L) }
+        val w2 = async { scheduler.awaitAndAcquire("c2", "pkg.x", 1_500L) }
+        delay(30L)
+        scheduler.releasePackage("owner", "pkg.x")
+        delay(30L)
+        scheduler.releasePackage("c1", "pkg.x")
+        scheduler.releasePackage("c2", "pkg.x")
+        assertEquals(AppExclusiveScheduler.AcquireResult.Acquired, w1.await())
+        assertEquals(AppExclusiveScheduler.AcquireResult.Acquired, w2.await())
+    }
 }

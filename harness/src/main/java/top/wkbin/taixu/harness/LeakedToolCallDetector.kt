@@ -39,14 +39,16 @@ object LeakedToolCallDetector {
         val toolSet = knownToolNames.asSequence().filter { it.isNotBlank() }.toSet()
         if (toolSet.isEmpty()) return null
 
-        val markerStart = MARKERS.mapNotNull { marker ->
-            text.indexOf(marker).takeIf { it >= 0 }
-        }.minOrNull()
-        if (markerStart != null) {
-            val hit = toolSet.mapNotNull { name ->
-                wholeWordRegex(name).find(text, markerStart)?.let { name to it.range.first }
-            }.minByOrNull { it.second }?.first
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val next = MARKERS.mapNotNull { marker ->
+                text.indexOf(marker, startIndex = searchFrom).takeIf { it >= 0 }?.let { it to marker.length }
+            }.minByOrNull { it.first } ?: break
+            val windowEnd = minOf(text.length, next.first + MARKER_PROXIMITY_CHARS)
+            val window = text.substring(next.first, windowEnd)
+            val hit = findAnchoredToolInWindow(window, toolSet)
             if (hit != null) return hit
+            searchFrom = next.first + next.second
         }
 
         FUNCTIONS_CALL_REGEX.find(text)?.groupValues?.getOrNull(1)?.takeIf { it in toolSet }?.let { return it }
@@ -63,6 +65,22 @@ object LeakedToolCallDetector {
             "如果任务已完成，请直接用自然语言回答用户。"
     }
 
-    private fun wholeWordRegex(name: String): Regex =
-        Regex("(?<![A-Za-z0-9_])" + Regex.escape(name) + "(?![A-Za-z0-9_])")
+    private const val MARKER_PROXIMITY_CHARS = 160
+
+    /**
+     * 在标记后的邻近窗口内要求出现语法锚定的工具调用结构（XML 标签/属性、JSON name 字段或调用括号），
+     * 避免技术讨论正文同时提及 `<tool_call>` 与常见英文词（如 `read`/`write`）时误报。
+     */
+    private fun findAnchoredToolInWindow(window: String, toolSet: Set<String>): String? =
+        toolSet.mapNotNull { name ->
+            anchoredToolRegex(name).find(window)?.let { name to it.range.first }
+        }.minByOrNull { it.second }?.first
+
+    private fun anchoredToolRegex(name: String): Regex {
+        val esc = Regex.escape(name)
+        return Regex(
+            "(?:<$esc(?=[\\s>/])|(?:name|function)\\s*=\\s*[\"']?$esc[\"']?(?=[\\s>/]|$)|\"name\"\\s*:\\s*\"$esc\"|(?<![A-Za-z0-9_])$esc\\s*[\\(\\{])",
+            RegexOption.IGNORE_CASE,
+        )
+    }
 }

@@ -2,6 +2,8 @@ package top.wkbin.taixu.runtime.virtualdisplay
 
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -36,31 +38,30 @@ class VirtualDisplayAudioMuter(
     private val logger: AppLogger? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val lock = Any()
+    private val mutex = Mutex()
     private val sessionApps = HashMap<String, MutableSet<AppAudioKey>>()
     private val refCounts = HashMap<AppAudioKey, Int>()
     private val originalModes = ConcurrentHashMap<AppAudioKey, String>()
     private val fallbackMuteWarnings = ConcurrentHashMap.newKeySet<AppAudioKey>()
 
-    /** 为会话静音目标应用；若跳过（自身/系统/主屏可见）则返回 false。 */
+    /** 为会话静音目标应用；若跳过（自身/系统/主屏可见/非法包名）则返回 false。 */
     suspend fun muteForSession(sessionId: String, packageName: String, userId: Int = 0): Boolean {
         val pkg = packageName.trim()
-        if (!shouldMute(pkg)) return false
+        if (!isValidPackageName(pkg) || userId < 0 || !shouldMute(pkg)) return false
         val key = AppAudioKey(pkg, userId)
-        val firstMute = synchronized(lock) {
+        mutex.withLock {
             val apps = sessionApps.getOrPut(sessionId) { LinkedHashSet() }
             if (!apps.add(key)) return true
             val count = (refCounts[key] ?: 0) + 1
             refCounts[key] = count
-            count == 1
-        }
-        if (firstMute) {
-            val original = parseAppOpsMode(runShell(getPlayAudioCommand(key))) ?: MODE_ALLOW
-            originalModes[key] = original
-            persistLedgerLockedSafe()
-            val output = runShell(setPlayAudioCommand(key, MODE_IGNORE))
-            if (output == null) {
-                logger?.w("[VD-Audio] 静音命令无响应 pkg=${key.storageKey()}")
+            if (count == 1) {
+                val original = parseAppOpsMode(runShell(getPlayAudioCommand(key))) ?: MODE_ALLOW
+                originalModes[key] = original
+                persistLedgerLockedSafe()
+                val output = runShell(setPlayAudioCommand(key, MODE_IGNORE))
+                if (output == null) {
+                    logger?.w("[VD-Audio] 静音命令无响应 pkg=${key.storageKey()}")
+                }
             }
         }
         return true
@@ -68,35 +69,35 @@ class VirtualDisplayAudioMuter(
 
     /** 将 App 挪回主屏时立即还回声音，不影响其他会话占用。 */
     suspend fun releasePackage(sessionId: String, packageName: String, userId: Int = 0) {
-        val key = AppAudioKey(packageName.trim(), userId)
-        val shouldRestore = synchronized(lock) {
+        val pkg = packageName.trim()
+        if (!isValidPackageName(pkg) || userId < 0) return
+        val key = AppAudioKey(pkg, userId)
+        mutex.withLock {
             val apps = sessionApps[sessionId] ?: return
             if (!apps.remove(key)) return
-            decrementLocked(key)
+            if (decrementLocked(key)) restoreKeyLocked(key)
         }
-        if (shouldRestore) restoreKey(key)
     }
 
     /** 释放整个会话持有的所有静音引用。 */
     suspend fun restoreSession(sessionId: String) {
-        val toRestore = synchronized(lock) {
+        mutex.withLock {
             val apps = sessionApps.remove(sessionId) ?: return
-            apps.filter { decrementLocked(it) }
+            apps.filter { decrementLocked(it) }.forEach { restoreKeyLocked(it) }
         }
-        toRestore.forEach { restoreKey(it) }
     }
 
     /** 进程启动/恢复时还原账本中遗留且当前无活跃会话占用的静音记录。 */
     suspend fun restoreOrphanedMutes(): Int {
         val entries = readLedgerEntries()
         var restored = 0
-        for (entry in entries) {
-            val key = AppAudioKey(entry.packageName, entry.userId)
-            val active = synchronized(lock) { (refCounts[key] ?: 0) > 0 }
-            if (active) continue
-            originalModes.putIfAbsent(key, entry.originalMode)
-            restoreKey(key)
-            restored++
+        mutex.withLock {
+            for (entry in entries) {
+                val key = AppAudioKey(entry.packageName, entry.userId)
+                if ((refCounts[key] ?: 0) > 0) continue
+                originalModes.putIfAbsent(key, entry.originalMode)
+                if (restoreKeyLocked(key)) restored++
+            }
         }
         return restored
     }
@@ -135,11 +136,17 @@ class VirtualDisplayAudioMuter(
         }
     }
 
-    private suspend fun restoreKey(key: AppAudioKey) {
-        val restoreMode = originalModes.remove(key)?.takeIf { it.isNotBlank() && it != MODE_DEFAULT } ?: MODE_ALLOW
+    private suspend fun restoreKeyLocked(key: AppAudioKey): Boolean {
+        val restoreMode = originalModes[key]?.takeIf { it in ALLOWED_MODES && it != MODE_DEFAULT } ?: MODE_ALLOW
+        val output = runShell(setPlayAudioCommand(key, restoreMode))
+        if (output == null) {
+            logger?.w("[VD-Audio] 恢复静音失败，保留账本记录等待重试 pkg=${key.storageKey()}")
+            return false
+        }
+        originalModes.remove(key)
         fallbackMuteWarnings.remove(key)
-        runShell(setPlayAudioCommand(key, restoreMode))
         persistLedgerLockedSafe()
+        return true
     }
 
     private fun persistLedgerLockedSafe() {
@@ -166,7 +173,9 @@ class VirtualDisplayAudioMuter(
         val file = ledgerFile ?: return emptyList()
         if (!file.exists()) return emptyList()
         return runCatching {
-            json.decodeFromString<List<AudioMuteLedgerEntry>>(file.readText())
+            json.decodeFromString<List<AudioMuteLedgerEntry>>(file.readText()).filter { entry ->
+                isValidPackageName(entry.packageName) && entry.userId >= 0 && entry.originalMode in ALLOWED_MODES
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -174,17 +183,31 @@ class VirtualDisplayAudioMuter(
         const val MODE_ALLOW = "allow"
         const val MODE_IGNORE = "ignore"
         const val MODE_DEFAULT = "default"
+        private val ALLOWED_MODES = setOf(MODE_ALLOW, MODE_IGNORE, "deny", MODE_DEFAULT, "foreground")
+        private val PACKAGE_NAME_REGEX = Regex("""^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$""")
         private val SYSTEM_EXEMPT_PACKAGES = setOf("android", "com.android.systemui")
         private val PLAYBACK_PKG_REGEX = Regex("""(?:state:started|playerState=started).*?(?:package:|pkg=)([A-Za-z][A-Za-z0-9_.]*)""", RegexOption.IGNORE_CASE)
         private val MUTED_MARKER_REGEX = Regex("""mutedState\s*=\s*(?!\s*$|\s*0\b|\s*none\b|\s*\[\s*\])""", RegexOption.IGNORE_CASE)
 
-        fun getPlayAudioCommand(key: AppAudioKey): String =
-            if (key.userId == 0) "cmd appops get ${key.packageName} PLAY_AUDIO"
-            else "cmd appops get --user ${key.userId} ${key.packageName} PLAY_AUDIO"
+        fun isValidPackageName(packageName: String): Boolean = PACKAGE_NAME_REGEX.matches(packageName)
 
-        fun setPlayAudioCommand(key: AppAudioKey, mode: String): String =
-            if (key.userId == 0) "cmd appops set ${key.packageName} PLAY_AUDIO $mode"
+        private fun validateKeyAndMode(key: AppAudioKey, mode: String? = null) {
+            require(isValidPackageName(key.packageName)) { "Invalid package name: ${key.packageName}" }
+            require(key.userId >= 0) { "Invalid userId: ${key.userId}" }
+            if (mode != null) require(mode in ALLOWED_MODES) { "Invalid appops mode: $mode" }
+        }
+
+        fun getPlayAudioCommand(key: AppAudioKey): String {
+            validateKeyAndMode(key)
+            return if (key.userId == 0) "cmd appops get ${key.packageName} PLAY_AUDIO"
+            else "cmd appops get --user ${key.userId} ${key.packageName} PLAY_AUDIO"
+        }
+
+        fun setPlayAudioCommand(key: AppAudioKey, mode: String): String {
+            validateKeyAndMode(key, mode)
+            return if (key.userId == 0) "cmd appops set ${key.packageName} PLAY_AUDIO $mode"
             else "cmd appops set --user ${key.userId} ${key.packageName} PLAY_AUDIO $mode"
+        }
 
         fun parseAppOpsMode(output: String?): String? {
             val raw = output?.trim()?.lowercase().orEmpty()

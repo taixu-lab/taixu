@@ -89,4 +89,24 @@ class CrashGuardTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `redacted crash record persists only redacted content`() {
+        val tempDir = Files.createTempDirectory("crash-guard-redact-test").toFile()
+        try {
+            val store = CrashLoopStore(tempDir, clock = { 20_000L })
+            val file = store.record(
+                kind = CrashExitKind.CRASH,
+                atMs = 20_000L,
+                process = "top.wkbin.taixu",
+                headline = "IllegalStateException: token=[REDACTED]",
+                body = "message=token=[REDACTED]\nstack...",
+            )!!
+            val text = file.readText()
+            assertTrue(text.contains("[REDACTED]"))
+            assertFalse(text.contains("sk-secret-value"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

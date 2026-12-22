@@ -39,7 +39,9 @@ internal class AnthropicApi(
 ) : LlmApiAdapter {
     override val api = LlmApi.ANTHROPIC_MESSAGES
     override suspend fun chat(model: ModelConfig, messages: List<ApiMessage>): ChatResult =
-        AnthropicThinkingRecovery.executeWithRecovery(messages, model) { effective -> chatOnce(model, effective) }
+        AnthropicThinkingRecovery.executeWithRecovery(messages, model) { effective, effectiveModel ->
+            chatOnce(effectiveModel, effective)
+        }
 
     @OptIn(InternalCoroutinesApi::class)
     private suspend fun chatOnce(model: ModelConfig, messages: List<ApiMessage>): ChatResult =
@@ -73,8 +75,24 @@ internal class AnthropicApi(
         onReasoning: (String) -> Unit,
         onToolProgress: (ToolCallStreamProgress) -> Unit,
         onDelta: (String) -> Unit,
-    ): ChatResult = AnthropicThinkingRecovery.executeWithRecovery(messages, model) { effective ->
-        streamLoop(model, effective, onReasoning, onToolProgress, onDelta)
+    ): ChatResult {
+        var emittedAny = false
+        var continuations = 0
+        return AnthropicThinkingRecovery.executeWithRecovery(
+            messages = messages,
+            model = model,
+            canRetry = { continuations == 0 && !emittedAny },
+        ) { effective, effectiveModel ->
+            continuations = 0
+            streamLoop(
+                model = effectiveModel,
+                messages = effective,
+                onReasoning = { if (it.isNotEmpty()) emittedAny = true; onReasoning(it) },
+                onToolProgress = { emittedAny = true; onToolProgress(it) },
+                onDelta = { if (it.isNotEmpty()) emittedAny = true; onDelta(it) },
+                onContinuation = { continuations = it },
+            )
+        }
     }
 
     private suspend fun streamLoop(
@@ -83,6 +101,7 @@ internal class AnthropicApi(
         onReasoning: (String) -> Unit,
         onToolProgress: (ToolCallStreamProgress) -> Unit,
         onDelta: (String) -> Unit,
+        onContinuation: (Int) -> Unit = {},
     ): ChatResult = withContext(Dispatchers.IO) {
         var conversation = messages
         val mergedContent = StringBuilder()
@@ -121,6 +140,7 @@ internal class AnthropicApi(
             } else {
                 conversation = conversation + round.toResumeMessage()
                 continuations++
+                onContinuation(continuations)
             }
         }
         finalResult
@@ -214,55 +234,27 @@ internal class AnthropicApi(
                 "user" -> {
                     anthropicMessages += buildJsonObject {
                         put("role", "user")
-                        put(
-                            "content",
-                            buildJsonArray {
-                                if (!message.content.isNullOrBlank()) {
-                                    add(
-                                        buildJsonObject {
-                                            put("type", "text")
-                                            put("text", message.content)
-                                        },
-                                    )
+                        put("content", buildJsonArray {
+                            if (!message.content.isNullOrBlank()) {
+                                add(buildJsonObject { put("type", "text"); put("text", message.content) })
+                            }
+                            message.imageUrls.forEach { url ->
+                                val dataImage = parseDataImageUrl(url)
+                                if (dataImage != null) {
+                                    add(buildJsonObject {
+                                        put("type", "image")
+                                        put("source", buildJsonObject {
+                                            put("type", "base64"); put("media_type", dataImage.first); put("data", dataImage.second)
+                                        })
+                                    })
+                                } else if (url.startsWith("https://", true) || url.startsWith("http://", true)) {
+                                    add(buildJsonObject {
+                                        put("type", "image")
+                                        put("source", buildJsonObject { put("type", "url"); put("url", url) })
+                                    })
                                 }
-                                message.imageUrls.forEach { url ->
-                                    val dataImage = parseDataImageUrl(url)
-                                    if (dataImage != null) {
-                                        val (mediaType, b64Data) = dataImage
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "image")
-                                                put(
-                                                    "source",
-                                                    buildJsonObject {
-                                                        put("type", "base64")
-                                                        put("media_type", mediaType)
-                                                        put("data", b64Data)
-                                                    },
-                                                )
-                                            },
-                                        )
-                                    } else if (url.startsWith("https://", ignoreCase = true) ||
-                                        url.startsWith("http://", ignoreCase = true)
-                                    ) {
-                                        // Messages API 支持 url 类型 source：https 图片直接透传，
-                                        // 不再无声丢弃（本地无图可发时用户会以为模型"看不见"图）
-                                        add(
-                                            buildJsonObject {
-                                                put("type", "image")
-                                                put(
-                                                    "source",
-                                                    buildJsonObject {
-                                                        put("type", "url")
-                                                        put("url", url)
-                                                    },
-                                                )
-                                            },
-                                        )
-                                    }
-                                }
-                            },
-                        )
+                            }
+                        })
                     }
                     index++
                 }
@@ -271,32 +263,17 @@ internal class AnthropicApi(
                         message.anthropicThinking?.takeIf { it.matches(model) && model.reasoningMode != ReasoningMode.DISABLED }
                             ?.blocks?.forEach { add(it) }
                         if (!message.content.isNullOrBlank()) {
-                            add(buildJsonObject {
-                                put("type", "text")
-                                put("text", message.content)
-                            })
+                            add(buildJsonObject { put("type", "text"); put("text", message.content) })
                         }
                         message.tool_calls.orEmpty().forEach { call ->
-                            add(
-                                buildJsonObject {
-                                    put("type", "tool_use")
-                                    put("id", call.id)
-                                    put("name", call.function.name.ifBlank { "unknown" })
-                                    put(
-                                        "input",
-                                        runCatching {
-                                            json.parseToJsonElement(call.function.arguments.ifBlank { "{}" }) as? JsonObject
-                                        }.getOrNull() ?: JsonObject(emptyMap()),
-                                    )
-                                },
-                            )
+                            add(buildJsonObject {
+                                put("type", "tool_use"); put("id", call.id); put("name", call.function.name.ifBlank { "unknown" })
+                                put("input", runCatching { json.parseToJsonElement(call.function.arguments.ifBlank { "{}" }) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap()))
+                            })
                         }
                     }
                     if (content.isNotEmpty()) {
-                        anthropicMessages += buildJsonObject {
-                            put("role", "assistant")
-                            put("content", content)
-                        }
+                        anthropicMessages += buildJsonObject { put("role", "assistant"); put("content", content) }
                     }
                     index++
                 }
@@ -304,21 +281,13 @@ internal class AnthropicApi(
                     // 同一轮的多个 tool_result 必须合并进同一条 user 消息（Claude 协议硬性要求）
                     val results = buildJsonArray {
                         while (index < messages.size && messages[index].role == "tool") {
-                            val toolMessage = messages[index]
-                            add(
-                                buildJsonObject {
-                                    put("type", "tool_result")
-                                    put("tool_use_id", toolMessage.tool_call_id.orEmpty())
-                                    put("content", toolMessage.content.orEmpty())
-                                },
-                            )
-                            index++
+                            val toolMessage = messages[index++]
+                            add(buildJsonObject {
+                                put("type", "tool_result"); put("tool_use_id", toolMessage.tool_call_id.orEmpty()); put("content", toolMessage.content.orEmpty())
+                            })
                         }
                     }
-                    anthropicMessages += buildJsonObject {
-                        put("role", "user")
-                        put("content", results)
-                    }
+                    anthropicMessages += buildJsonObject { put("role", "user"); put("content", results) }
                 }
                 else -> index++
             }

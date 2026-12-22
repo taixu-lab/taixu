@@ -30,7 +30,9 @@ class LeakedToolCallDetectorTest {
         assertNull(LeakedToolCallDetector.find("请先 read 一下这个文件，再决定下一步操作。"))
         assertNull(LeakedToolCallDetector.find("网关有时会漏出 <tool_call> 标签，这是协议层的问题。"))
         assertNull(LeakedToolCallDetector.find("I asked you to read the doc before seeing <tool_call> unknown_tool."))
+        assertNull(LeakedToolCallDetector.find("When discussing <tool_call> protocol, we should read the spec carefully and write tests."))
         assertNull(LeakedToolCallDetector.find("```json\n{\"name\":\"user\",\"arguments\":{}}\n```"))
+        assertEquals("base", LeakedToolCallDetector.find("""<invoke name="base"><parameter name="cmd">ls</parameter></invoke>"""))
     }
 
     @Test
@@ -38,31 +40,37 @@ class LeakedToolCallDetectorTest {
         val runner = TurnRunner(ProviderResponseNormalizer(Json { ignoreUnknownKeys = true }))
         var calls = 0
         var retryPrompt: String? = null
+        var ephemeralTail: List<ApiMessage>? = null
         val outcome = runner.run(
             toolsEnabled = true,
             callProvider = {
                 calls++
-                if (calls == 1) {
-                    TurnProviderOutcome.Success(
-                        ChatResult(content = null, toolCalls = emptyList()),
-                        "<|tool_call|> read {\"path\":\"README.md\"}",
-                    )
-                } else {
-                    TurnProviderOutcome.Success(
-                        ChatResult(content = "已整理完成", toolCalls = emptyList()),
-                        "已整理完成",
-                    )
-                }
+                TurnProviderOutcome.Success(
+                    ChatResult(content = null, toolCalls = emptyList()),
+                    "<|tool_call|> read {\"path\":\"README.md\"}",
+                )
             },
             persistAssistant = {},
             consumeFollowUps = { 0 },
             enforceToolLimit = { list, _ -> list },
             executeTools = { _, _ -> true },
             onLeakedToolCallRetry = { _, prompt -> retryPrompt = prompt },
+            callProviderRetry = { tail ->
+                calls++
+                ephemeralTail = tail
+                TurnProviderOutcome.Success(
+                    ChatResult(content = "已整理完成", toolCalls = emptyList()),
+                    "已整理完成",
+                )
+            },
         )
         assertEquals(TurnOutcome.Complete, outcome)
         assertEquals(2, calls)
         assertNotNull(retryPrompt)
+        assertNotNull(ephemeralTail)
+        assertEquals(2, ephemeralTail!!.size)
+        assertEquals("assistant", ephemeralTail!![0].role)
+        assertEquals("user", ephemeralTail!![1].role)
         assertTrue(retryPrompt!!.contains("read"))
     }
 
@@ -77,7 +85,7 @@ class LeakedToolCallDetectorTest {
                 calls++
                 TurnProviderOutcome.Success(
                     ChatResult(content = null, toolCalls = emptyList()),
-                    "<|tool_call|> base ls",
+                    """<|tool_call|> base {"command":"ls"}""",
                 )
             },
             persistAssistant = {},

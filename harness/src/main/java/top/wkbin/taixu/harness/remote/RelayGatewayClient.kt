@@ -289,12 +289,14 @@ class RelayTunnelClient(
         private val CLIENT_ID = Regex("[0-9A-Fa-f.:/]{0,64}")
         private val ALLOWED_METHODS = setOf("GET", "POST", "DELETE")
         private val REQUEST_HEADERS = setOf(
-            "authorization", "origin", "x-taixu-client", "x-taixu-initiator", "content-type",
+            "authorization", "origin", "x-taixu-client",
+            top.wkbin.taixu.core.browser.ActionPolicyInitiator.HEADER.lowercase(), "content-type",
             "accept", "mcp-protocol-version", "mcp-method", "mcp-name", "mcp-session-id",
             "last-event-id", "accept-language",
         )
         private val RESPONSE_HEADERS = setOf(
             "content-type", "allow", "retry-after", "www-authenticate", "mcp-protocol-version", "location",
+            "x-frame-options", "content-security-policy", "cache-control", "referrer-policy",
         )
 
         private fun isAllowedPath(path: String): Boolean =

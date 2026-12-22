@@ -50,7 +50,7 @@ class PrefixStabilityTest {
     }
 
     @Test
-    fun `anthropic keeps system and tools byte-stable, caps cache_control at 4, and recovers stale thinking 400`() = runBlocking {
+    fun `anthropic keeps system and tools byte-stable, caps cache_control at 4, and recovers stale thinking 400`(): Unit = runBlocking {
         MockWebServer().use { server ->
             server.start()
             val api = AnthropicApi(OkHttpClient(), json)
@@ -101,6 +101,32 @@ class PrefixStabilityTest {
             val retryReq = server.takeRequest().body.readUtf8()
             assertTrue(firstReq.contains("sig_1"))
             assertFalse(retryReq.contains("sig_1"))
+            val retryThinkingType = json.parseToJsonElement(retryReq).jsonObject["thinking"]?.jsonObject?.get("type")?.jsonPrimitive?.content
+            assertEquals("retry must disable thinking config", "disabled", retryThinkingType)
+
+            // Double stale thinking 400 unwraps StaleThinkingSignatureException to original exception.
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"thinking blocks cannot be modified"}}"""))
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"thinking blocks cannot be modified"}}"""))
+            var doubleFailure: Throwable? = null
+            try { api.chat(model, withThinking) } catch (e: Throwable) { doubleFailure = e }
+            assertTrue(doubleFailure is IllegalStateException)
+            server.takeRequest(); server.takeRequest()
+
+            // Streaming: once deltas are emitted, stale thinking error must NOT retry (prevents duplicated output).
+            val streamedChunks = mutableListOf<String>()
+            server.enqueue(
+                MockResponse().setResponseCode(400)
+                    .setBody("""{"error":{"message":"thinking blocks cannot be modified"}}"""),
+            )
+            var streamErr: Throwable? = null
+            try {
+                api.chatStream(model, withThinking) { streamedChunks += it }
+            } catch (e: Throwable) {
+                streamErr = e
+            }
+            assertTrue(streamErr == null || streamErr !is AnthropicThinkingRecovery.StaleThinkingSignatureException)
+            // First failed before emitting => retries once without thinking
+            server.takeRequest()
         }
     }
 

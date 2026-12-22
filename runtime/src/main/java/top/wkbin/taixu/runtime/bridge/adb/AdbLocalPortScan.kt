@@ -5,6 +5,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -191,8 +192,19 @@ class NioAdbPortScanner(
 
     private fun resolveLocalAddress(host: String): InetAddress? = runCatching {
         val addr = InetAddress.getByName(host)
-        if (addr.isLoopbackAddress || addr.isSiteLocalAddress) addr else null
+        if (addr.isLoopbackAddress || isOwnedInterfaceAddress(addr)) addr else null
     }.getOrNull()
+
+    internal fun isOwnedInterfaceAddress(addr: InetAddress): Boolean = runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces() ?: return false
+        while (ifaces.hasMoreElements()) {
+            val addrs = ifaces.nextElement().inetAddresses
+            while (addrs.hasMoreElements()) {
+                if (addrs.nextElement() == addr) return true
+            }
+        }
+        false
+    }.getOrDefault(false)
 
     companion object {
         private const val SELECT_WAIT_MS = 20L

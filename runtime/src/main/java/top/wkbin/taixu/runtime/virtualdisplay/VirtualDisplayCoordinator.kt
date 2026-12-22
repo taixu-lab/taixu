@@ -36,10 +36,11 @@ class VirtualDisplayCoordinator(
     private val phoneTaskUi = PhoneTaskPublisher(context.applicationContext, phoneTasks)
     private val cleanupRetry = VirtualDisplayCleanupRetry<ShowerController>(logger) { it.shutdown() }
     private val screencap = VirtualDisplayScreencap(context.applicationContext, logger) { getDisplayId(it) }
+    private val orphanMutesRestored = java.util.concurrent.atomic.AtomicBoolean(false)
     private val audioMuter = VirtualDisplayAudioMuter(
         ownPackageName = context.packageName,
         ledgerFile = java.io.File(context.filesDir, "vd-audio-mute-ledger.json"),
-        runShell = { cmd -> privilegeManager.executeShellCommand(cmd).stdout },
+        runShell = { cmd -> privilegeManager.executeShellCommand(cmd).let { if (it.exitCode == 0) it.stdout else null } },
         logger = logger,
     )
 
@@ -90,6 +91,7 @@ class VirtualDisplayCoordinator(
     }
 
     private suspend fun ensureDisplayLocked(sessionId: String, bitrateKbps: Int?): Int? {
+        if (orphanMutesRestored.compareAndSet(false, true)) runCatching { audioMuter.restoreOrphanedMutes() }
         if (twinPhonePreferences?.isVirtualDisplayEnabled() == false) {
             creationFailures[sessionId] = "虚拟屏分身已在设置中禁用；请前往设置 → 手机操作模型启用"
             return null

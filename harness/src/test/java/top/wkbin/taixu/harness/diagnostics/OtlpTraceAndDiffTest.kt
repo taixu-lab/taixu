@@ -87,7 +87,7 @@ class OtlpTraceAndDiffTest {
         assertTrue(String(pb, Charsets.UTF_8).contains("taixu.context.first_changed_block"))
 
         val zipBytes = ByteArrayOutputStream().also {
-            OtlpTraceEncoder.writeZipArchive(it, pb, listOf(snap))
+            OtlpTraceEncoder.writeZipArchive(it, pb, listOf(snap, snap.copy(operationId = "op-2")))
         }.toByteArray()
         val entries = mutableListOf<String>()
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
@@ -97,7 +97,8 @@ class OtlpTraceAndDiffTest {
             }
         }
         assertTrue("trace.pb" in entries)
-        assertTrue("requests/r1-a1.txt" in entries)
+        assertTrue("requests/op-1-r1-a1.txt" in entries)
+        assertTrue("requests/op-2-r1-a1.txt" in entries)
 
         // 构造 ExportTraceServiceResponse { partial_success { rejected_spans: 2, error_message: "rate" } }
         val inner = byteArrayOf(0x08, 0x02, 0x12, 0x04) + "rate".toByteArray(Charsets.UTF_8)
@@ -113,6 +114,8 @@ class OtlpTraceAndDiffTest {
         assertNotNull(OtlpTraceSender.validateEndpoint("http://127.0.0.1:4318/v1/traces"))
         assertNotNull(OtlpTraceSender.validateEndpoint("http://localhost:4318/v1/traces"))
         assertNull(OtlpTraceSender.validateEndpoint("http://example.com/v1/traces"))
+        assertNull(OtlpTraceSender.validateEndpoint("http://169.254.169.254/latest/meta-data/"))
+        assertNull(OtlpTraceSender.validateEndpoint("http://[fe80::1]:4318/v1/traces"))
         assertNull(OtlpTraceSender.validateEndpoint("https://user:pass@example.com/v1/traces"))
         assertNull(OtlpTraceSender.validateEndpoint("https://example.com/v1/traces#frag"))
 

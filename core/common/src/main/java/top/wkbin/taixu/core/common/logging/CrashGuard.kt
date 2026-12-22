@@ -174,6 +174,20 @@ object CrashGuard {
             cachedStore ?: CrashLoopStore(dir(context)).also { cachedStore = it }
         }
 
+    /** 将已脱敏的未捕获异常报告写入崩溃循环账本（绝不写入原始凭证）。 */
+    fun recordRedactedUncaught(context: Context, redactedHeadline: String, redactedReport: String) {
+        val process = currentProcessName(context)
+        runCatching {
+            store(context).record(
+                kind = CrashExitKind.CRASH,
+                atMs = System.currentTimeMillis(),
+                process = process,
+                headline = redactedHeadline,
+                body = redactedReport,
+            )
+        }
+    }
+
     /** 将未捕获异常写入崩溃循环账本。 */
     fun recordUncaught(context: Context, thread: Thread, error: Throwable) {
         val process = currentProcessName(context)

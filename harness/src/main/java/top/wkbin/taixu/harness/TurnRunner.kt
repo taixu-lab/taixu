@@ -39,6 +39,7 @@ class TurnRunner(
         lifecycle: TurnLifecycle<NormalizedProviderResponse>? = null,
         sessionId: String? = null,
         onLeakedToolCallRetry: (suspend (NormalizedProviderResponse, String) -> Unit)? = null,
+        callProviderRetry: (suspend (List<ApiMessage>) -> TurnProviderOutcome)? = null,
     ): TurnOutcome = kotlinx.coroutines.withContext(sessionId?.let { TaskBudgetContext(it) } ?: kotlin.coroutines.EmptyCoroutineContext) {
         var retriedLeakedTool = false
         var steerInterruptedOutcome: TurnOutcome? = null
@@ -64,8 +65,19 @@ class TurnRunner(
                             .copy(usedModel = provider.usedModel)
                         if (normalized.toolCalls.isEmpty() && normalized.hasLeakedToolCall && !retriedLeakedTool) {
                             retriedLeakedTool = true
-                            onLeakedToolCallRetry?.invoke(normalized, LeakedToolCallDetector.retryPrompt(normalized.leakedToolName))
-                            when (val retry = callProvider()) {
+                            val retryPrompt = LeakedToolCallDetector.retryPrompt(normalized.leakedToolName)
+                            onLeakedToolCallRetry?.invoke(normalized, retryPrompt)
+                            val retryOutcome = if (callProviderRetry != null) {
+                                callProviderRetry(
+                                    listOf(
+                                        ApiMessage(role = "assistant", content = normalized.rawText),
+                                        ApiMessage(role = "user", content = retryPrompt),
+                                    ),
+                                )
+                            } else {
+                                callProvider()
+                            }
+                            when (val retry = retryOutcome) {
                                 is TurnProviderOutcome.Failed -> return@run ProviderTurnResult.Failed(retry.message)
                                 is TurnProviderOutcome.SteerInterrupted -> {
                                     val pending = consumeFollowUps()

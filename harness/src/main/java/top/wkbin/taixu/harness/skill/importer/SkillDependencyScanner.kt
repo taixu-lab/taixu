@@ -68,20 +68,22 @@ object SkillDependencyScanner {
             when {
                 name == "requirements.txt" -> text.lines()
                     .map { it.substringBefore('#').trim() }
-                    .filter { it.isNotEmpty() && !it.startsWith("-") }
+                    .filter { isValidPythonPackage(it) }
                     .forEach { pyPkgs += it }
                 name == "package.json" -> {
                     val depsBlock = text.substringAfter("\"dependencies\"", "").substringBefore('}')
-                    PKG_DEPS.findAll(depsBlock).forEach { npmPkgs += it.groupValues[1] }
+                    PKG_DEPS.findAll(depsBlock).map { it.groupValues[1] }.filter(::isValidNpmPackage).forEach { npmPkgs += it }
                 }
                 rel.endsWith(".py") -> PY_IMPORT.findAll(text).map { it.groupValues[1] }
                     .filter { it !in PY_STDLIB && it !in localPy }
-                    .forEach { mod -> pyPkgs += "${PIP_NAMES[mod] ?: mod}=$mod" }
+                    .map { mod -> "${PIP_NAMES[mod] ?: mod}=$mod" }
+                    .filter(::isValidPythonPackage)
+                    .forEach { pyPkgs += it }
                 rel.endsWith(".js") || rel.endsWith(".mjs") || rel.endsWith(".cjs") -> JS_IMPORT.findAll(text)
                     .map { it.groupValues[1].ifEmpty { it.groupValues[2] } }
                     .filter { !it.startsWith(".") && !it.startsWith("/") && !it.startsWith("node:") }
                     .map { if (it.startsWith("@")) it.split('/').take(2).joinToString("/") else it.substringBefore('/') }
-                    .filter { it !in NODE_BUILTINS }
+                    .filter { it !in NODE_BUILTINS && isValidNpmPackage(it) }
                     .forEach { npmPkgs += it }
             }
             when {
@@ -109,39 +111,58 @@ object SkillDependencyScanner {
         )
     }
 
-    /** 生成幂等 POSIX shell 安装脚本，支持 Debian/Ubuntu (`apt-get`) 与 Alpine (`apk`)。 */
+    /** 生成幂等 POSIX shell 安装脚本：严格校验包名白名单并强制 `--` 参数分隔（防御 `.taixu-origin.json` 篡改）。 */
     fun generateInstallScript(
         report: SkillDependencyReport,
         distro: SandboxDistroFamily = SandboxDistroFamily.DEBIAN_APT,
     ): String = buildString {
         appendLine("set -e")
         if (report.systemPackages.isNotEmpty()) {
+            report.systemPackages.forEach { require(isValidSystemPackage(it)) { "Invalid system package: $it" } }
             val pkgs = report.systemPackages.joinToString(" ", transform = ::shellQuote)
             when (distro) {
                 SandboxDistroFamily.DEBIAN_APT -> {
                     appendLine("apt-get update -qq >/dev/null 2>&1 || true")
-                    appendLine("DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgs")
+                    appendLine("DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -- $pkgs")
                 }
                 SandboxDistroFamily.ALPINE_APK -> {
                     appendLine("apk update -q >/dev/null 2>&1 || true")
-                    appendLine("apk add -q $pkgs")
+                    appendLine("apk add -q -- $pkgs")
                 }
             }
         }
         if (report.pythonPackages.isNotEmpty()) {
             appendLine("export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_BREAK_SYSTEM_PACKAGES=1")
             val specs = report.pythonPackages.joinToString(" ") { spec ->
+                require(isValidPythonPackage(spec)) { "Invalid python package: $spec" }
                 val pip = if ('=' in spec && !hasVersionOperator(spec)) spec.substringBefore('=') else spec
                 shellQuote(pip)
             }
-            appendLine("python3 -m pip install -q $specs")
+            appendLine("python3 -m pip install -q -- $specs")
         }
         if (report.npmPackages.isNotEmpty()) {
+            report.npmPackages.forEach { require(isValidNpmPackage(it)) { "Invalid npm package: $it" } }
             val pkgs = report.npmPackages.joinToString(" ", transform = ::shellQuote)
             appendLine("mkdir -p $NODE_PREFIX")
-            appendLine("npm install --prefix $NODE_PREFIX --no-audit --no-fund --silent $pkgs")
+            appendLine("npm install --prefix $NODE_PREFIX --no-audit --no-fund --silent -- $pkgs")
         }
     }
+
+    internal fun isValidSystemPackage(pkg: String): Boolean = SYS_PKG_REGEX.matches(pkg)
+
+    internal fun isValidPythonPackage(spec: String): Boolean {
+        if (spec.isBlank() || spec.startsWith("-") || "://" in spec || '/' in spec || '\\' in spec || '@' in spec) return false
+        val pipPart = if ('=' in spec && !hasVersionOperator(spec)) {
+            val importName = spec.substringAfter('=')
+            if (!PY_IMPORT_NAME_REGEX.matches(importName)) return false
+            spec.substringBefore('=')
+        } else spec
+        if (pipPart.startsWith("-") || pipPart.startsWith("file:") || pipPart.startsWith("git+")) return false
+        return PIP_SPEC_REGEX.matches(pipPart)
+    }
+
+    internal fun isValidNpmPackage(pkg: String): Boolean =
+        pkg.isNotBlank() && !pkg.startsWith("-") && ':' !in pkg && (NPM_UNSCOPED_REGEX.matches(pkg) || NPM_SCOPED_REGEX.matches(pkg))
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
@@ -183,10 +204,10 @@ object SkillDependencyScanner {
             }
         }
         PIP_INSTALL.findAll(text).flatMap { filterArgs(it.groupValues[1], PIP_VALUE_OPTIONS) }
-            .filter { it.isNotEmpty() && !it.startsWith("-") && it.first().isLetter() && PKG_TOKEN.matches(it) }
+            .filter(::isValidPythonPackage)
             .forEach { pyPkgs += it }
         NPM_INSTALL.findAll(text).flatMap { filterArgs(it.groupValues[1], NPM_VALUE_OPTIONS) }
-            .filter { it.isNotEmpty() && !it.startsWith("-") && (it.first().isLetter() || it.startsWith("@")) && PKG_TOKEN.matches(it) }
+            .filter(::isValidNpmPackage)
             .forEach { npmPkgs += it }
     }
 
@@ -208,7 +229,11 @@ object SkillDependencyScanner {
     private val PKG_DEPS = Regex("\"(@?[a-z0-9][\\w./-]*)\"\\s*:")
     private val PIP_INSTALL = Regex("pip3?[ \\t]+install[ \\t]+([^\\n`&|;]+)")
     private val NPM_INSTALL = Regex("npm[ \\t]+(?:install|i)[ \\t]+(?:-g[ \\t]+)?([^\\n`&|;]+)")
-    private val PKG_TOKEN = Regex("[@A-Za-z0-9][\\w.@/\\[\\],=<>~!-]*")
+    private val SYS_PKG_REGEX = Regex("^[a-z0-9][a-z0-9+._-]{0,63}$")
+    private val PY_IMPORT_NAME_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    private val PIP_SPEC_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\\[[A-Za-z0-9_,.-]{1,64}\\])?(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+_!-]{1,40}(?:,(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+_!-]{1,40})*)?$")
+    private val NPM_UNSCOPED_REGEX = Regex("^[a-z0-9][a-z0-9._-]{0,213}$")
+    private val NPM_SCOPED_REGEX = Regex("^@[a-z0-9][a-z0-9._-]{0,100}/[a-z0-9][a-z0-9._-]{0,100}$")
     private val PIP_VALUE_OPTIONS = setOf("-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url", "-t", "--target", "--prefix")
     private val NPM_VALUE_OPTIONS = setOf("--prefix", "-w", "--workspace", "--omit", "--loglevel", "--tag", "--registry")
 

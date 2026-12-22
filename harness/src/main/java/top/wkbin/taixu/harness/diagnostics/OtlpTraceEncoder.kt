@@ -154,8 +154,8 @@ object OtlpTraceEncoder {
             zip.putNextEntry(ZipEntry("trace.pb"))
             zip.write(tracePb)
             zip.closeEntry()
-            snapshots.forEach { snap ->
-                val entryName = "requests/r${snap.round}-a${snap.attempt}.txt"
+            snapshots.forEachIndexed { idx, snap ->
+                val entryName = "requests/op-${idx + 1}-r${snap.round}-a${snap.attempt}.txt"
                 zip.putNextEntry(ZipEntry(entryName))
                 val content = buildString {
                     append("protocol: ").appendLine(snap.protocol)

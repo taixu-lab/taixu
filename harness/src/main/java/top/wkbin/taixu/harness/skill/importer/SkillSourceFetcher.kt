@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import top.wkbin.taixu.harness.webfetch.WebFetchNetworkGuard
 
 /** 解析出的 GitHub 仓库来源引用。 */
 data class GitHubSourceRef(
@@ -43,7 +44,13 @@ class SkillSourceFetcher(
     private val httpClient: OkHttpClient,
     private val apiBaseUrl: String = "https://api.github.com",
     private val codeloadBaseUrl: String = "https://codeload.github.com",
+    private val allowPrivateForTest: Boolean = false,
 ) {
+    private val safeClient: OkHttpClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(WebFetchNetworkGuard.SafePublicDns(httpClient.dns, allowPrivateForTest))
+        .build()
     /** 抓取链接或 GitHub 短引用；无法识别抛 [IllegalArgumentException]，网络或格式错误抛 [IOException]。 */
     fun fetch(
         source: String,
@@ -102,9 +109,11 @@ class SkillSourceFetcher(
     )
 
     private fun fetchGitHub(gh: GitHubSourceRef, nowMs: Long, kind: String?): FetchedSkillTree {
+        require(gh.ref == null || isSafeGitRef(gh.ref)) { "Invalid GitHub ref: ${gh.ref}" }
         val ref = gh.ref ?: runCatching { defaultBranch(gh.owner, gh.repo) }.getOrNull()
         val commit = runCatching { commitOf(gh.owner, gh.repo, ref ?: "HEAD") }.getOrNull()
         val target = commit ?: ref ?: "HEAD"
+        require(isSafeGitRef(target)) { "Invalid GitHub target ref: $target" }
         val zipBytes = download("${codeloadBaseUrl.trimEnd('/')}/${gh.owner}/${gh.repo}/zip/$target", MAX_DOWNLOAD)
         val unpacked = unpackArchive(zipBytes) ?: throw IOException("Downloaded GitHub archive is not a zip file")
         val stripped = stripSingleRootDir(unpacked)
@@ -144,37 +153,55 @@ class SkillSourceFetcher(
     private fun download(url: String, limit: Long): ByteArray = get(url, null, limit)
 
     private fun get(url: String, accept: String?, limit: Long): ByteArray {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "TaiXu")
-            .apply { accept?.let { header("Accept", it) } }
-            .build()
-        return httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val source = response.body.source()
-            if (source.request(limit + 1)) throw IOException("Download exceeds limit ($limit bytes)")
-            source.readByteArray()
+        var currentUrl = WebFetchNetworkGuard.parseAndValidateHttpUrl(url, allowPrivateForTest)
+        for (hop in 0..MAX_REDIRECTS) {
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "TaiXu")
+                .apply { accept?.let { header("Accept", it) } }
+                .build()
+            safeClient.newCall(request).execute().use { response ->
+                if (response.code in 300..399) {
+                    val location = response.header("Location") ?: throw IOException("Redirect without Location")
+                    if (hop == MAX_REDIRECTS) throw IOException("Too many redirects")
+                    currentUrl = WebFetchNetworkGuard.resolveRedirect(currentUrl, location, allowPrivateForTest)
+                    return@use
+                }
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                val source = response.body.source()
+                if (source.request(limit + 1)) throw IOException("Download exceeds limit ($limit bytes)")
+                return source.readByteArray()
+            }
         }
+        throw IOException("Too many redirects")
     }
 
     companion object {
-        const val MAX_DOWNLOAD: Long = 64L shl 20
-        const val MAX_UNPACKED: Long = 200L shl 20
-        const val MAX_ENTRIES: Int = 20_000
+        const val MAX_DOWNLOAD: Long = 32L shl 20
+        const val MAX_UNPACKED: Long = 32L shl 20
+        const val MAX_ENTRIES: Int = 4_000
+        private const val MAX_REDIRECTS: Int = 5
 
         private val SHA_40 = Regex("[0-9a-f]{40}")
+        private val GIT_REF_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
         private val OWNER_REPO = Regex("([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100}?)(?:\\.git)?(?:@(\\S+))?")
         private val SKIP_DIRS = setOf("node_modules", ".git", "__pycache__", ".venv", "venv")
 
-        /** 解析 GitHub 来源引用；非 GitHub 来源返回 `null`。 */
+        internal fun isSafeGitRef(ref: String): Boolean =
+            GIT_REF_REGEX.matches(ref) && ".." !in ref && "//" !in ref && !ref.endsWith('/')
+
+        /** 解析 GitHub 来源引用；非 GitHub 来源或含路径穿越的 ref 返回 `null`。 */
         fun parseGitHubRef(source: String): GitHubSourceRef? {
             val s = source.trim().removeSuffix("/")
             OWNER_REPO.matchEntire(s)?.let { m ->
-                return GitHubSourceRef(m.groupValues[1], m.groupValues[2], m.groupValues[3].ifEmpty { null }, "")
+                val repo = m.groupValues[2]
+                val ref = m.groupValues[3].ifEmpty { null }
+                if (repo == "." || repo == ".." || (ref != null && !isSafeGitRef(ref))) return null
+                return GitHubSourceRef(m.groupValues[1], repo, ref, "")
             }
             val stripped = s.removePrefix("https://").removePrefix("http://").removePrefix("www.")
             val parts = stripped.substringBefore('?').substringBefore('#').split('/')
-            return when (parts.firstOrNull()) {
+            val parsed = when (parts.firstOrNull()) {
                 "github.com" -> {
                     if (parts.size < 3) return null
                     val repo = parts[2].removeSuffix(".git")
@@ -202,7 +229,9 @@ class SkillSourceFetcher(
                     GitHubSourceRef(parts[1], parts[2], ref, path)
                 }
                 else -> null
-            }
+            } ?: return null
+            if (parsed.repo == "." || parsed.repo == ".." || (parsed.ref != null && !isSafeGitRef(parsed.ref))) return null
+            return parsed
         }
 
         /** 按魔数解包 ZIP（含 `.skill`）或 `.tar.gz`；不是压缩包返回 `null`。 */
@@ -223,26 +252,32 @@ class SkillSourceFetcher(
         private fun unzip(bytes: ByteArray): Map<String, ByteArray> {
             val out = LinkedHashMap<String, ByteArray>()
             var total = 0L
+            var seenEntries = 0
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
+                    if (++seenEntries > MAX_ENTRIES) throw IOException("Archive contains too many entries")
                     if (entry.isDirectory) continue
                     val name = entry.name.replace('\\', '/').removePrefix("./")
-                    if (!SkillTree.isSafePath(name) || name.split('/').any { it in SKIP_DIRS } || name.startsWith("__MACOSX/")) continue
+                    if (!SkillTree.isSafePath(name) || name.split('/').any { it in SKIP_DIRS } || name.startsWith("__MACOSX/")) {
+                        // 跳过条目同样计入解压总量，防止解压炸弹绕过。
+                        total += discardLimited(zis, MAX_UNPACKED - total)
+                        continue
+                    }
                     val data = readLimited(zis, MAX_UNPACKED - total)
                     total += data.size
                     out[name] = data
-                    if (out.size > MAX_ENTRIES) throw IOException("Archive contains too many files")
                 }
             }
             return out
         }
 
-        /** 轻量 POSIX/USTAR tar 读取器，仅提取普通文件并严格校验路径与大小上限。 */
+        /** 轻量 POSIX/USTAR tar 读取器，仅提取普通文件并严格计数全部条目与解压字节上限。 */
         private fun untar(input: InputStream): Map<String, ByteArray> {
             val out = LinkedHashMap<String, ByteArray>()
             val header = ByteArray(512)
             var total = 0L
+            var seenEntries = 0
             var zeroBlocks = 0
             while (true) {
                 val read = readFully(input, header)
@@ -253,21 +288,22 @@ class SkillSourceFetcher(
                     continue
                 }
                 zeroBlocks = 0
+                if (++seenEntries > MAX_ENTRIES) throw IOException("Archive contains too many entries")
                 val rawName = cString(header, 0, 100)
                 val prefix = cString(header, 345, 155)
                 val fullName = (if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName)
                     .replace('\\', '/').removePrefix("./")
                 val sizeStr = cString(header, 124, 12).trim()
-                val size = if (sizeStr.isEmpty()) 0L else sizeStr.toLong(8)
+                val size = if (sizeStr.isEmpty()) 0L else runCatching { sizeStr.toLong(8) }.getOrElse {
+                    throw IOException("Invalid tar entry size")
+                }
                 if (size < 0L || size > MAX_UNPACKED - total) throw IOException("Tar entry exceeds unpacked limit")
+                total += size
                 val typeFlag = header[156].toInt().toChar()
                 val isRegular = typeFlag == '0' || typeFlag == '\u0000'
                 val padding = ((512L - (size % 512L)) % 512L)
                 if (isRegular && SkillTree.isSafePath(fullName) && fullName.split('/').none { it in SKIP_DIRS }) {
-                    val data = readExact(input, size)
-                    total += data.size
-                    out[fullName] = data
-                    if (out.size > MAX_ENTRIES) throw IOException("Archive contains too many files")
+                    out[fullName] = readExact(input, size)
                 } else {
                     skipFully(input, size)
                 }
@@ -314,6 +350,18 @@ class SkillSourceFetcher(
                 if (skipped < 0) throw IOException("Unexpected EOF skipping tar padding")
                 remaining -= skipped
             }
+        }
+
+        private fun discardLimited(input: InputStream, left: Long): Long {
+            val chunk = ByteArray(32 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                total += n
+                if (total > left) throw IOException("Archive exceeds unpacked limit")
+            }
+            return total
         }
 
         private fun readLimited(input: InputStream, left: Long): ByteArray {
