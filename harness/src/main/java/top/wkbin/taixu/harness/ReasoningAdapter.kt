@@ -29,6 +29,7 @@ data class ReasoningCapabilities(
  * - 智谱 GLM：`thinking: {"type": enabled/disabled, thinking_budget?}`
  * - 豆包（火山方舟）：`thinking: {"type": enabled/disabled}`
  * - OpenRouter：`reasoning: {"effort": none/low/medium/high}`
+ * - TrustedRouter：所有模型统一用 `reasoning_effort: none/low/medium/high`
  * - Anthropic Claude（Messages API）：`thinking: {"type": enabled/disabled, budget_tokens}`
  *
  * 规则：
@@ -44,6 +45,8 @@ object ReasoningAdapter {
         val provider = model.provider.lowercase()
         val modelName = model.model.lowercase()
         return when {
+            // 网关自行换算各家推理参数，须先于按模型名识别厂商的分支（如 google/gemini-*、z-ai/glm-*）
+            isTrustedRouter(host, provider) -> openAiOfficialFields(model)
             isGemini(host, provider, modelName) -> geminiFields(model)
             isZhipu(host, provider, modelName) -> zhipuFields(model)
             isDoubao(host, provider, modelName) -> thinkingTypeFields(model)
@@ -135,6 +138,7 @@ object ReasoningAdapter {
         val host = hostOf(model.baseUrl)
         val provider = model.provider.lowercase()
         val modelName = model.model.lowercase()
+        if (isTrustedRouter(host, provider)) return ReasoningCapabilities(supportsDisable = true, supportsEffort = true)
         val known = isGemini(host, provider, modelName) || isZhipu(host, provider, modelName) || isDoubao(host, provider, modelName) ||
             isOpenRouter(host, provider) || isOpenAiOfficial(host, provider)
         if (!known) {
@@ -160,6 +164,9 @@ object ReasoningAdapter {
 
     private fun isOpenRouter(host: String, provider: String) =
         host.contains("openrouter.ai") || provider.contains("openrouter")
+
+    private fun isTrustedRouter(host: String, provider: String) =
+        host == "api.trustedrouter.com" || provider.contains("trustedrouter")
 
     private fun isOpenAiOfficial(host: String, provider: String) =
         host == "api.openai.com" || provider.contains("openai")

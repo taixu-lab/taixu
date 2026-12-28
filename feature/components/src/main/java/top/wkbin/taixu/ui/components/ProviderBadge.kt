@@ -59,6 +59,7 @@ private val PROVIDER_VISUALS: List<Pair<String, ProviderVisual>> = listOf(
     "kimi" to ProviderVisual(R.drawable.components_ic_provider_kimi, "K", Color(0xFF16191E)),
     "minimax" to ProviderVisual(R.drawable.components_ic_provider_minimax, "MM", Color(0xFFE9383C)),
     "openrouter" to ProviderVisual(R.drawable.components_ic_provider_openrouter, "OR", Color(0xFF444B5A)),
+    "trustedrouter" to ProviderVisual(R.drawable.components_ic_provider_trustedrouter, "TR", Color(0xFF1F2937)),
     "groq" to ProviderVisual(null, "GQ", Color(0xFFF55036)),
     "mistral" to ProviderVisual(R.drawable.components_ic_provider_mistral, "M", Color(0xFFFF7000)),
     "together" to ProviderVisual(null, "T", Color(0xFF0F6FFF)),

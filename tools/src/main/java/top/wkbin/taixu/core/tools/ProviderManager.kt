@@ -28,6 +28,7 @@ open class ProviderManager {
             "google", "gemini" -> "GEMINI_API_KEY"
             "deepseek" -> "DEEPSEEK_API_KEY"
             "openrouter" -> "OPENROUTER_API_KEY"
+            "trustedrouter" -> "TRUSTEDROUTER_API_KEY"
             else -> null
         }
         if (!apiKey.isNullOrBlank() && variable != null) environment[variable] = apiKey
@@ -48,6 +49,7 @@ open class ProviderManager {
         "google", "gemini" -> "GEMINI_$suffix"
         "deepseek" -> "DEEPSEEK_$suffix"
         "openrouter" -> "OPENROUTER_$suffix"
+        "trustedrouter" -> "TRUSTEDROUTER_$suffix"
         else -> null
     }
 }

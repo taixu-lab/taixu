@@ -114,7 +114,7 @@ object ModelContextWindows {
             provider.contains("mistral") -> 32_768
             provider.contains("groq") -> 131_072
             provider.contains("openai") -> 128_000
-            provider.contains("openrouter") || provider.contains("together") ||
+            provider.contains("openrouter") || provider.contains("trustedrouter") || provider.contains("together") ||
                 provider.contains("nvidia") || provider.contains("siliconflow") ||
                 provider.contains("modelscope") -> 128_000
             else -> null

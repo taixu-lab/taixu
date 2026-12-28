@@ -207,6 +207,16 @@
       ]
     },
     {
+      "id": "trustedrouter",
+      "name": "TrustedRouter",
+      "group": "AGGREGATOR",
+      "baseUrl": "https://api.trustedrouter.com/v1",
+      "modelsUrl": "https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact",
+      "recommendedModels": [
+        "trustedrouter/auto"
+      ]
+    },
+    {
       "id": "groq",
       "name": "Groq",
       "group": "AGGREGATOR",

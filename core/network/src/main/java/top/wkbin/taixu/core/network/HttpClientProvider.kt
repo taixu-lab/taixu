@@ -11,6 +11,7 @@ class HttpClientProvider() {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .addInterceptor { chain -> chain.proceed(chain.request().withTrustedRouterAppTitle()) }
         .build()
 
     fun createKtorClient(okHttpClient: OkHttpClient): HttpClient = HttpClient(OkHttp) {

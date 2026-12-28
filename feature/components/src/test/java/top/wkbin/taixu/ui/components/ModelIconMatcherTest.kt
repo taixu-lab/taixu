@@ -3,6 +3,7 @@ package top.wkbin.taixu.ui.components
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import top.wkbin.taixu.feature.components.R
 
 class ModelIconMatcherTest {
     @Test
@@ -54,6 +55,15 @@ class ModelIconMatcherTest {
         assertEquals("minimax-color.svg", computeModelIconPath("minimax-m2.5"))
         assertEquals("nvidia-color.svg", computeModelIconPath("nvidia-nemotron"))
         assertEquals("cohere-color.svg", computeModelIconPath("command-r-plus"))
+    }
+
+    @Test
+    fun gateways() {
+        assertEquals("openrouter.svg", computeModelIconPath("openrouter/auto"))
+        assertEquals("trustedrouter.svg", computeModelIconPath("trustedrouter/auto"))
+        // 网关里的厂商模型仍显示厂商图标
+        assertEquals("claude-color.svg", computeModelIconPath("anthropic/claude-sonnet-4.6"))
+        assertEquals(R.drawable.components_ic_provider_trustedrouter, providerVisual("TrustedRouter").logoRes)
     }
 
     @Test
