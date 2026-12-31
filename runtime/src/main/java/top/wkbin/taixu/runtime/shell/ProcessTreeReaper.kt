@@ -21,6 +21,14 @@ internal interface ProcessTreeReaper {
     fun childOfThread(tid: Int): Long?
 
     /**
+     * 本进程当前直接子进程的 pid 快照。
+     *
+     * [childOfThread] 依赖的 /proc/<tid>/children 在未开 CONFIG_PROC_CHILDREN 的内核上不存在，
+     * 那里它恒为 null；这种机型只能在 fork 前后各取一次本快照，用差集定位刚 fork 出来的子进程。
+     */
+    fun directChildren(): Set<Long> = emptySet()
+
+    /**
      * 快照 [rootPid] 的整棵后代。**必须在杀根进程之前调用**：根一死，后代被内核 reparent 到 init，
      * 再从 PPid 子树就永远找不到它们 —— 停掉网关后仍占着端口的残留监听者正是这样留下的。
      */
@@ -53,6 +61,14 @@ internal interface ProcessTreeReaper {
     fun reapDetached(descendants: List<Long>): Int
 }
 
+/**
+ * 找本次 fork 出的直接子进程：[childOfThread] 优先（线程粒度精确）；
+ * 拿不到（内核没有 /proc/<tid>/children）时退回 fork 前后的直接子进程快照差集。
+ * 差集里出现多个新增候选（并发 fork）时返回 null —— 宁可拿不到 pid，也不能把别的子进程当成它。
+ */
+internal fun ProcessTreeReaper.locateForkedChild(tid: Int?, childrenBefore: Set<Long>): Long? =
+    tid?.let(::childOfThread) ?: (directChildren() - childrenBefore).singleOrNull()
+
 internal object SystemProcessTreeReaper : ProcessTreeReaper {
     override fun forkTid(): Int? =
         runCatching { AndroidProcess.myTid() }.getOrNull()?.takeIf { it > 0 }
@@ -62,6 +78,10 @@ internal object SystemProcessTreeReaper : ProcessTreeReaper {
         File("/proc/self/task/$tid/children").readText().trim().split(' ')
             .lastOrNull { it.isNotBlank() }?.toLong()
     }.getOrNull()
+
+    override fun directChildren(): Set<Long> = runCatching {
+        childrenByParent()[AndroidProcess.myPid().toLong()].orEmpty().toSet()
+    }.getOrDefault(emptySet())
 
     override fun descendantsOf(rootPid: Long): List<Long> = runCatching {
         collectDescendants(childrenByParent(), rootPid)
