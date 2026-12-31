@@ -105,8 +105,10 @@ class ProcessLinuxSession internal constructor(
     // /proc 快照到的直接子进程 pid（非 Linux / 权限受限时仍为 null）。
     override val pid: Long? get() = childPid
 
+    // 不能用 !closed.get() 短路：close() 一进去就把 closed 置真，stopProcess() 失败（进程还活着）时
+    // 会被报成「已退出」。这里只认进程自己的存活状态。
     override val isAlive: Boolean
-        get() = !closed.get() && process.isAlive
+        get() = process.isAlive
 
     override suspend fun write(data: ByteArray) = withContext(Dispatchers.IO) {
         if (!closed.get()) {
@@ -217,10 +219,12 @@ class ProcessLinuxSession internal constructor(
             // 取样 tid 与 fork 必须在同一线程且之间没有挂起点：/proc 以线程粒度记录 children，
             // 一旦期间线程被调度走，解析出的 pid 就不再是本次 fork 的子进程。
             val tid = reaper.forkTid()
+            // /proc/<tid>/children 不是所有内核都提供：先拍一份直接子进程快照，供 fallback 做差集。
+            val childrenBefore = reaper.directChildren()
             process = ProcessBuilder(command).directory(File("/"))
                 .apply { environment().clear(); environment().putAll(launchEnvironment) }
                 .redirectErrorStream(true).start()
-            childPid = tid?.let(reaper::childOfThread)
+            childPid = reaper.locateForkedChild(tid, childrenBefore)
         }
     }
 

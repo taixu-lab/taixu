@@ -93,6 +93,16 @@ class ProcessLinuxSessionLifecycleTest {
         assertEquals(1, f.cleanups)
     }
 
+    @Test fun failedStopDoesNotReportSessionExitedWhileProcessStillRuns() = scenario { f ->
+        f.process.gracefulExit = false
+        f.process.forcedExit = false
+        assertTrue(failure { f.session.close() }.message!!.contains("仍未退出"))
+        assertTrue(f.session.isAlive)
+        f.process.forcedExit = true
+        f.session.close()
+        assertFalse(f.session.isAlive)
+    }
+
     @Test fun forcedTimeoutReapsDescendantsWhileRootIsStillReachable() = scenario(childPid = 4242L) { f ->
         f.process.gracefulExit = false
         f.process.forcedExit = false
@@ -237,6 +247,22 @@ class ProcessLinuxSessionLifecycleTest {
         assertEquals(0, f.resizes)
     }
 
+    @Test fun forkedChildFallsBackToDirectChildSnapshotWhenThreadChildrenMissing() {
+        val reaper = SnapshotReaper(threadChild = null, directChildrenSnapshot = setOf(10L, 77L))
+        assertEquals(77L, reaper.locateForkedChild(1, setOf(10L)))
+    }
+
+    @Test fun forkedChildPrefersThreadChildWhenItIsAvailable() {
+        val reaper = SnapshotReaper(threadChild = 42L, directChildrenSnapshot = setOf(10L, 77L))
+        assertEquals(42L, reaper.locateForkedChild(1, setOf(10L)))
+    }
+
+    @Test fun ambiguousDirectChildSnapshotIsRejected() {
+        val reaper = SnapshotReaper(threadChild = null, directChildrenSnapshot = setOf(10L, 77L, 78L))
+        assertNull(reaper.locateForkedChild(1, setOf(10L)))
+        assertNull(SnapshotReaper(null, setOf(10L)).locateForkedChild(1, setOf(10L)))
+    }
+
     private fun scenario(childPid: Long? = null, test: suspend CoroutineScope.(Fixture) -> Unit) = runBlocking {
         withTimeout(10_000) {
             val fixture = Fixture(childPid)
@@ -297,5 +323,18 @@ class ProcessLinuxSessionLifecycleTest {
         override fun signalQuit(pid: Long): Boolean { quits += pid; return true }
         override fun reap(rootPid: Long): Int { reaped += rootPid; return 1 }
         override fun reapDetached(descendants: List<Long>): Int { detached += descendants; return descendants.size }
+    }
+
+    /** 直接给定两个来源的返回值，覆盖 locateForkedChild 的优先级与多候选分支。 */
+    private class SnapshotReaper(
+        private val threadChild: Long?,
+        private val directChildrenSnapshot: Set<Long>,
+    ) : ProcessTreeReaper {
+        override fun forkTid(): Int? = 1
+        override fun childOfThread(tid: Int): Long? = threadChild
+        override fun directChildren(): Set<Long> = directChildrenSnapshot
+        override fun descendantsOf(rootPid: Long): List<Long> = emptyList()
+        override fun reap(rootPid: Long): Int = 0
+        override fun reapDetached(descendants: List<Long>): Int = descendants.size
     }
 }
