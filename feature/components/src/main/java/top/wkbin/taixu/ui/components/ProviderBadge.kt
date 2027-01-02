@@ -63,6 +63,7 @@ private val PROVIDER_VISUALS: List<Pair<String, ProviderVisual>> = listOf(
     "mistral" to ProviderVisual(R.drawable.components_ic_provider_mistral, "M", Color(0xFFFF7000)),
     "together" to ProviderVisual(null, "T", Color(0xFF0F6FFF)),
     "nvidia" to ProviderVisual(R.drawable.components_ic_provider_nvidia, "NV", Color(0xFF76B900)),
+    "aiapi" to ProviderVisual(R.drawable.components_ic_provider_aiapi_network, "AI", Color(0xFF2050FF)),
     "xai" to ProviderVisual(null, "X", Color(0xFF1A1A1A)),
     "grok" to ProviderVisual(null, "X", Color(0xFF1A1A1A)),
     "zhipu" to ProviderVisual(null, "GLM", Color(0xFF3859FF)),
