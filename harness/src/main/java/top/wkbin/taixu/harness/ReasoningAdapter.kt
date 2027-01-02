@@ -44,6 +44,7 @@ object ReasoningAdapter {
         val provider = model.provider.lowercase()
         val modelName = model.model.lowercase()
         return when {
+            isUnifiedGateway(host) -> openAiOfficialFields(model)
             isGemini(host, provider, modelName) -> geminiFields(model)
             isZhipu(host, provider, modelName) -> zhipuFields(model)
             isDoubao(host, provider, modelName) -> thinkingTypeFields(model)
@@ -160,6 +161,9 @@ object ReasoningAdapter {
 
     private fun isOpenRouter(host: String, provider: String) =
         host.contains("openrouter.ai") || provider.contains("openrouter")
+
+    /** 聚合网关：所有模型统一使用 reasoning_effort，不按模型名套用厂商直连字段。 */
+    private fun isUnifiedGateway(host: String) = host == "api.aiapi.network"
 
     private fun isOpenAiOfficial(host: String, provider: String) =
         host == "api.openai.com" || provider.contains("openai")

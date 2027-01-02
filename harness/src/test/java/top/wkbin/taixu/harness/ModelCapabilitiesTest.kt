@@ -42,6 +42,19 @@ class ModelCapabilitiesTest {
         assertNotNull(ReasoningAdapter.anthropicThinking(anthropic))
     }
 
+    @Test fun `ai api network takes reasoning effort for every model name`() {
+        for (name in listOf("glm-5.3-flash", "gpt-6.1-terra")) {
+            val resolved = model.copy(
+                model = name,
+                baseUrl = "https://api.aiapi.network/v1",
+                reasoningMode = ReasoningMode.ENABLED,
+                reasoningEffort = ReasoningEffort.HIGH,
+            )
+            assertEquals(setOf("reasoning_effort"), ReasoningAdapter.openAiFields(resolved).keys)
+            assertTrue(ReasoningAdapter.openAiFields(resolved.copy(reasoningMode = ReasoningMode.AUTO)).isEmpty())
+        }
+    }
+
     @Test fun `only messages adapter enables configured prompt caching`() {
         assertFalse(model.copy(promptCachingEnabled = true).capabilities.promptCaching)
         assertTrue(model.copy(protocol = ApiProtocol.ANTHROPIC, promptCachingEnabled = true).capabilities.promptCaching)
